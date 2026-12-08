@@ -292,26 +292,62 @@ export function computeHoneyMetrics(
 }
 
 /**
- * Calibrate honey fill levels relatively across all worker chambers in the hive:
- * - Busiest chambers accumulate rich brimming honey (gated by swarm maturity so a 1-step start stays light).
+ * Calibrate honey fill levels relatively across worker chambers in the hive:
+ * - Busiest worker chambers accumulate rich brimming honey (gated by swarm maturity so a 1-step start stays light).
  * - Lighter chambers show proportionally less honey, making hive workload hotspots immediately visible.
+ * - Any `isHubOrchestrator` chamber (`bb__hub`) mirrors `queenHoney` using its managed subthreads' collective work
+ *   so it never distorts worker relative contrast or appears dry while subthreads work.
  */
 export function calibrateRelativeHiveHoney(cells: HiveCell[]): HiveCell[] {
   if (cells.length === 0) return cells;
+  const workerCells = cells.filter((c) => !c.isHubOrchestrator);
   let maxWork = 0;
   let totalWork = 0;
-  for (const c of cells) {
+  for (const c of workerCells) {
     if (c.honey.workUnits > maxWork) maxWork = c.honey.workUnits;
     totalWork += c.honey.workUnits;
   }
-  if (maxWork <= 0 || totalWork <= 0) {
-    return cells;
-  }
 
-  // Maturity rises smoothly from 0 -> 1 as the busiest cell builds real work (~70+ workUnits => high fill).
-  const hiveMaturity = Math.min(1, 1 - Math.exp(-maxWork / 58));
+  // Maturity rises smoothly from 0 -> 1 as the busiest worker cell builds real work (~70+ workUnits => high fill).
+  const hiveMaturity = maxWork > 0 ? Math.min(1, 1 - Math.exp(-maxWork / 58)) : 0;
 
   return cells.map((cell) => {
+    if (cell.isHubOrchestrator) {
+      const subCells = workerCells.filter(
+        (w) =>
+          w.cellSource === "bb-thread" ||
+          w.cellSource === "mixed" ||
+          w.bees.some((b) => b.kind === "bb-thread"),
+      );
+      const subWork = subCells.reduce((acc, s) => acc + s.honey.workUnits, 0);
+      const hubSelfBonus = Math.round(cell.honey.workUnits * 0.45);
+      const hubWork = Math.round(subWork + hubSelfBonus);
+      const hubScale = Math.max(120, 75 * Math.max(1, subCells.length));
+      const ratio =
+        hubWork <= 0 ? 0 : Math.min(1, Number((1 - Math.exp(-hubWork / hubScale)).toFixed(3)));
+      const level = honeyLevelFromRatio(ratio);
+      return {
+        ...cell,
+        honey: {
+          ratio,
+          level,
+          stageLabel: HONEY_STAGE_LABELS[level] ?? "Empty wax",
+          sharePct: subCells.length > 0 || hubWork > 0 ? 100 : 0,
+          workUnits: hubWork,
+          toolCalls: subCells.reduce((acc, s) => acc + s.honey.toolCalls, cell.honey.toolCalls),
+          steps: subCells.reduce((acc, s) => acc + s.honey.steps, cell.honey.steps),
+          tokens: subCells.reduce((acc, s) => acc + s.honey.tokens, cell.honey.tokens),
+          posts: subCells.reduce((acc, s) => acc + s.honey.posts, cell.honey.posts),
+          peerRequests: subCells.reduce((acc, s) => acc + s.honey.peerRequests, cell.honey.peerRequests),
+          doneTasks: subCells.reduce((acc, s) => acc + s.honey.doneTasks, cell.honey.doneTasks),
+        },
+      };
+    }
+
+    if (maxWork <= 0 || totalWork <= 0) {
+      return cell;
+    }
+
     const wu = cell.honey.workUnits;
     const sharePct = Math.round((wu / totalWork) * 100);
     if (wu <= 0) {
@@ -321,9 +357,9 @@ export function calibrateRelativeHiveHoney(cells: HiveCell[]): HiveCell[] {
       };
     }
     const rel = wu / maxWork;
-    // If there is only 1 cell, use absolute curve directly; with 2+ cells blend relative contrast + maturity.
+    // If there is only 1 worker cell, use absolute curve directly; with 2+ cells blend relative contrast + maturity.
     const ratio =
-      cells.length === 1
+      workerCells.length === 1
         ? cell.honey.ratio
         : Math.min(1, Number((hiveMaturity * (0.14 + 0.86 * Math.pow(rel, 0.78))).toFixed(3)));
     const level = honeyLevelFromRatio(ratio);
@@ -551,9 +587,9 @@ function splitIntoBalancedGluedCells(
     const suppressTaskCount = observerOnly || cellSource === "bb-thread" || isHubOrchestrator;
 
     if (chunkCount === 1) {
-      const honey = computeHoneyMetrics(sorted, messages, grp.done);
       const total = suppressTaskCount ? 0 : grp.total;
       const done = suppressTaskCount ? 0 : grp.done;
+      const honey = computeHoneyMetrics(sorted, messages, done);
       out.push({
         id: grp.id,
         groupId: grp.id,
@@ -687,8 +723,11 @@ function groupLooseWorkers(
     });
   }
 
-  // 3. Dedicated Watch / Observers cell for monitor / narrator if present alongside task workers
-  const remaining = sortBeesByPriority(workers.filter((w) => !groupedNames.has(w.name)));
+  // 3. Dedicated Watch / Observers cell for monitor / narrator if present alongside task workers.
+  // Keep deterministic name order so solo specialist/subthread chambers never jump hex slots when bee states change.
+  const remaining = workers
+    .filter((w) => !groupedNames.has(w.name))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const observers = remaining.filter((w) => ROLE_OBSERVER_RE.test(w.name) || w.role === "monitor" || w.role === "narrator");
   const specialists = remaining.filter((w) => !observers.includes(w));
 
@@ -1254,7 +1293,7 @@ function tryGrowAdjacentCluster(
  */
 export function assignClusterSlots(cells: readonly HiveCell[]): Array<[number, number]> {
   if (cells.length === 0) return [];
-  const seed = hashString(cells.map((c) => c.id).join("|")) % 997;
+  const seed = hashString([...cells.map((c) => c.id)].sort().join("|")) % 997;
   const hasAnyGluedGroup = cells.some((c) => c.groupPartCount > 1);
   if (!hasAnyGluedGroup) {
     return spiralSlots(cells.length, seed);
@@ -1399,19 +1438,20 @@ export function computeHiveLayout({
   const ox = stageW / 2 - ((maxX + minX) / 2) * G;
   const oy = stageH / 2 - ((maxY + minY) / 2) * G + 6;
 
-  // Royal honey in the Queen's central chamber reflects collective hive productivity.
-  const totalHiveWork = cells.reduce((acc, c) => acc + c.honey.workUnits, 0);
-  const totalToolCalls = cells.reduce((acc, c) => acc + c.honey.toolCalls, 0);
-  const totalSteps = cells.reduce((acc, c) => acc + c.honey.steps, 0);
-  const totalTokens = cells.reduce((acc, c) => acc + c.honey.tokens, 0);
-  const totalPosts = cells.reduce((acc, c) => acc + c.honey.posts, 0);
-  const totalPeerReq = cells.reduce((acc, c) => acc + c.honey.peerRequests, 0);
-  const totalDone = cells.reduce((acc, c) => acc + c.honey.doneTasks, 0);
+  // Royal honey in the Queen's central chamber reflects collective hive productivity (exclude hub to avoid double-counting subthreads).
+  const workerCellsForQueen = cells.filter((c) => !c.isHubOrchestrator);
+  const totalHiveWork = workerCellsForQueen.reduce((acc, c) => acc + c.honey.workUnits, 0);
+  const totalToolCalls = workerCellsForQueen.reduce((acc, c) => acc + c.honey.toolCalls, 0);
+  const totalSteps = workerCellsForQueen.reduce((acc, c) => acc + c.honey.steps, 0);
+  const totalTokens = workerCellsForQueen.reduce((acc, c) => acc + c.honey.tokens, 0);
+  const totalPosts = workerCellsForQueen.reduce((acc, c) => acc + c.honey.posts, 0);
+  const totalPeerReq = workerCellsForQueen.reduce((acc, c) => acc + c.honey.peerRequests, 0);
+  const totalDone = workerCellsForQueen.reduce((acc, c) => acc + c.honey.doneTasks, 0);
   const coordBonus = coordinator
     ? (coordinator.toolCalls ?? Math.round((coordinator.steps ?? 0) * 0.4)) * 0.45
     : 0;
   const queenWork = Math.round(totalHiveWork + coordBonus);
-  const queenScale = Math.max(180, 90 * Math.max(1, cells.length));
+  const queenScale = Math.max(180, 90 * Math.max(1, workerCellsForQueen.length));
   const queenRatio =
     queenWork <= 0 ? 0 : Math.min(1, Number((1 - Math.exp(-queenWork / queenScale)).toFixed(3)));
   const queenLevel = honeyLevelFromRatio(queenRatio);

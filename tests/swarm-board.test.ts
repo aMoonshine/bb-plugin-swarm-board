@@ -12,6 +12,7 @@ import {
 import { computeSwarmActiveSummary, readSwarmBoard, readSwarmScreenshot } from "../swarm-board.ts";
 import {
   deriveSummaryFromSnapshot,
+  getAllKnownSwarms,
   getCachedSwarmSnapshot,
   isAnySwarmTabShowing,
   isSwarmDisabled,
@@ -24,6 +25,7 @@ import {
   setSwarmDocked,
   setSwarmTabShowing,
   unifyOtherThreadsPanelWidthOverrides,
+  upsertSwarmSummaries,
 } from "../swarm-store.ts";
 
 test("readSwarmBoard parses plan, members, board posts, and screenshot entries", () => {
@@ -2185,5 +2187,315 @@ test("footer icon uses single outer hexagon matching native stroke weight, link 
     uiSrc,
     /if\s*\(disabled\s*\|\|\s*!isVisible\)\s*\{\s*return\s+null;/,
     "SwarmBoardTab must return null when disabled or hidden to unmount all animations and stop polling",
+  );
+});
+
+test("bumblebee provider logo particles have no circle backdrop or shadow", () => {
+  const css = readFileSync(new URL("../bee-sprites.css", import.meta.url), "utf8");
+  const match = /\.swarm-hive-root\s+\.bee-harness-particles\s+i\s*\{([^}]*)\}/.exec(css);
+  assert.ok(match, "Expected .bee-harness-particles i rule in bee-sprites.css");
+  const ruleBody = match[1]!;
+  assert.equal(/radial-gradient|border-radius|drop-shadow/i.test(ruleBody), false, "Provider logo particle must render cleanly without backdrop circle or shadow");
+  assert.match(ruleBody, /background:\s*none;/);
+  assert.match(ruleBody, /filter:\s*none;/);
+});
+
+test("beeTileStyle uses seamless periodic staggered honeycomb SVGs with matching backgroundSize", () => {
+  const spritesSrc = readFileSync(new URL("../bee-sprites.tsx", import.meta.url), "utf8");
+  assert.match(
+    spritesSrc,
+    /GOLD_HEX_BG_SVG[\s\S]*width='24'\s+height='13\.86'\s+viewBox='0 0 24 13\.86'/,
+    "GOLD_HEX_BG_SVG must use seamless periodic flat-top honeycomb dimensions 24x13.86",
+  );
+  assert.match(
+    spritesSrc,
+    /SOFT_HEX_BG_SVG[\s\S]*width='21'\s+height='12\.12'\s+viewBox='0 0 21 12\.12'/,
+    "SOFT_HEX_BG_SVG must use seamless periodic flat-top honeycomb dimensions 21x12.12",
+  );
+  assert.match(
+    spritesSrc,
+    /M0 3\.465L4 10\.395H12L16 3\.465H24M0 3\.465L4 -3\.465M12 -3\.465L16 3\.465M0 17\.325L4 10\.395M12 10\.395L16 17\.325/,
+    "GOLD_HEX_BG_SVG must render staggered interlocking honeycomb paths",
+  );
+  assert.match(
+    spritesSrc,
+    /backgroundSize:\s*"100% 100%, 24px 13\.86px"/,
+    "Coordinator/bumblebee tiles must lock GOLD_HEX_BG_SVG backgroundSize",
+  );
+  assert.match(
+    spritesSrc,
+    /backgroundSize:\s*"100% 100%, 21px 12\.12px"/,
+    "Worker bee tiles must lock SOFT_HEX_BG_SVG backgroundSize",
+  );
+});
+
+test("swarm-store keeps stable switcher order on activity flips, resists transient exists:false, and honors snapshot grace", () => {
+  const thrOld = "thr_stable_old";
+  const thrNew = "thr_stable_new";
+  upsertSwarmSummaries([
+    {
+      threadId: thrOld,
+      exists: true,
+      active: false,
+      workingCount: 0,
+      waitingCount: 2,
+      totalMembers: 3,
+      title: "Content Factory",
+      createdAt: "2026-12-08 10:00:00",
+    },
+    {
+      threadId: thrNew,
+      exists: true,
+      active: false,
+      workingCount: 0,
+      waitingCount: 1,
+      totalMembers: 2,
+      title: "Science Analysis",
+      createdAt: "2026-12-08 12:00:00",
+    },
+  ]);
+
+  const initialOrder = getAllKnownSwarms().map((s) => s.threadId);
+  assert.ok(initialOrder.indexOf(thrNew) < initialOrder.indexOf(thrOld));
+
+  // Flipping thrOld active=true & workingCount=2 must NOT make thrOld jump left past thrNew
+  upsertSwarmSummaries([
+    {
+      threadId: thrOld,
+      exists: true,
+      active: true,
+      workingCount: 2,
+      waitingCount: 0,
+      totalMembers: 3,
+      title: "Content Factory",
+      createdAt: null,
+    },
+  ]);
+
+  const afterFlipOrder = getAllKnownSwarms().map((s) => s.threadId);
+  assert.deepEqual(
+    afterFlipOrder.filter((id) => id === thrOld || id === thrNew),
+    [thrNew, thrOld],
+  );
+  assert.equal(
+    getAllKnownSwarms().find((s) => s.threadId === thrOld)?.createdAt,
+    "2026-12-08 10:00:00",
+    "Must preserve non-null createdAt when partial summary sends null",
+  );
+
+  // Transient background summary exists:false must NOT erase already-known thrNew
+  upsertSwarmSummaries([
+    {
+      threadId: thrNew,
+      exists: false,
+      active: false,
+      workingCount: 0,
+      waitingCount: 0,
+      totalMembers: 0,
+      title: null,
+      createdAt: null,
+    },
+  ]);
+  assert.ok(getAllKnownSwarms().some((s) => s.threadId === thrNew));
+
+  // Detailed snapshot recorded via live poll must not be clobbered within SNAPSHOT_SUMMARY_GRACE_MS
+  recordSwarmSnapshot(thrNew, {
+    ...emptySwarmBoardSnapshot("conv-grace"),
+    exists: true,
+    title: "Science Detailed",
+    members: [
+      makeMember("coordinator", { turnEnded: false }),
+      makeMember("worker-a", { turnEnded: false }),
+      makeMember("worker-b", { turnEnded: true }),
+    ],
+  });
+  upsertSwarmSummaries([
+    {
+      threadId: thrNew,
+      exists: true,
+      active: false,
+      workingCount: 0,
+      waitingCount: 1,
+      totalMembers: 1,
+      title: "Coarse Stale",
+      createdAt: null,
+    },
+  ]);
+  const preserved = getAllKnownSwarms().find((s) => s.threadId === thrNew);
+  assert.equal(preserved?.title, "Science Detailed");
+  assert.equal(preserved?.totalMembers, 3);
+  assert.equal(preserved?.workingCount, 2);
+});
+
+test("computeHiveLayout keeps exact hex slots stable when bees/subthreads transition between working and waiting", () => {
+  const buildSnap = (alphaWorking: boolean, betaWorking: boolean): SwarmBoardSnapshot => {
+    const bbRoot = mapBbThreadToMember(
+      { id: "thr_root_stable", status: "active", title: "Hybrid Root" },
+      [],
+      "coordinator",
+      true,
+    );
+    const subBeta = mapBbThreadToMember(
+      { id: "thr_sub_beta", status: betaWorking ? "active" : "idle", title: "beta-sub" },
+      [],
+      "beta-sub",
+      false,
+    );
+    const subAlpha = mapBbThreadToMember(
+      { id: "thr_sub_alpha", status: alphaWorking ? "active" : "idle", title: "alpha-sub" },
+      [],
+      "alpha-sub",
+      false,
+    );
+    return {
+      ...emptySwarmBoardSnapshot(null),
+      exists: true,
+      rootThreadId: "thr_root_stable",
+      hasNativeSwarm: false,
+      hasSubthreads: true,
+      members: [bbRoot, subBeta, subAlpha],
+    };
+  };
+
+  const snapA = buildSnap(false, true);
+  const cellsA = buildHiveCells(snapA);
+  const layoutA = computeHiveLayout({
+    cells: cellsA,
+    coordinator: snapA.members.find((m) => m.role === "coordinator")!,
+    containerWidth: 720,
+    zoomScale: 1,
+  });
+
+  const snapB = buildSnap(true, false);
+  const cellsB = buildHiveCells(snapB);
+  const layoutB = computeHiveLayout({
+    cells: cellsB,
+    coordinator: snapB.members.find((m) => m.role === "coordinator")!,
+    containerWidth: 720,
+    zoomScale: 1,
+  });
+
+  const coordsA = new Map(layoutA.cells.map((pc) => [pc.cell.id, `${pc.q},${pc.r}`]));
+  const coordsB = new Map(layoutB.cells.map((pc) => [pc.cell.id, `${pc.q},${pc.r}`]));
+  assert.deepEqual(coordsB, coordsA, "All cells must retain identical (q, r) coordinates on state flips");
+});
+
+test("calibrateRelativeHiveHoney isolates bb__hub from worker normalization and avoids double-counting into queenHoney", () => {
+  const nowMs = Date.parse("2026-12-08T19:00:00Z");
+  const nativeSnap: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot("39f3d431-154c-4e41-adb9-72f37fe5f737"),
+    exists: true,
+    members: [
+      makeMember("coordinator", { turnEnded: false, steps: 20, toolCalls: 10 }),
+      makeMember("swarm-builder", {
+        turnEnded: true,
+        killed: true,
+        steps: 90,
+        toolCalls: 65,
+        inputTokens: 180_000,
+        outputTokens: 32_000,
+      }),
+    ],
+    plan: {
+      goalTitle: "Hybrid Honey Audit",
+      goalLine: null,
+      tasks: {},
+      threads: [{ id: "swarm-build", title: "Build Swarm", goal: null, tasks: ["swarm-builder"] }],
+    },
+    messages: [{ seq: 1, agent: "swarm-builder", text: "@coordinator [done] Done", time: null, timeMs: nowMs, kind: null, channel: null }],
+  };
+
+  const bbRoot = mapBbThreadToMember(
+    { id: "thr_root_honey", status: "active", title: "Subthread Hub" },
+    [],
+    "coordinator",
+    true,
+  );
+  const heavySub = mapBbThreadToMember(
+    { id: "thr_sub_heavy", providerId: "codex", status: "active", title: "heavy-sub" },
+    [
+      { seq: 1, type: "client/turn/requested", createdAt: nowMs - 20_000, data: { input: [{ type: "text", text: "work" }] } },
+      ...Array.from({ length: 45 }, (_, idx) => ({
+        seq: idx + 2,
+        type: "item/started",
+        createdAt: nowMs - 15_000 + idx * 100,
+        data: { item: { id: `it-${idx}`, type: "fileRead", path: "a.ts" } },
+      })),
+      {
+        seq: 60,
+        type: "thread/tokenUsage/updated",
+        createdAt: nowMs - 1_000,
+        data: { tokenUsage: { total: { inputTokens: 120_000, outputTokens: 24_000 } } },
+      },
+    ],
+    "heavy-sub",
+    false,
+  );
+
+  // Give thread-hub many brief messages that previously could distort worker maxWork
+  const briefMsgs = Array.from({ length: 10 }, (_, i) => ({
+    seq: i + 1,
+    agent: "coordinator",
+    text: `@heavy-sub step ${i + 1}`,
+    time: null,
+    timeMs: nowMs - 19_000 + i * 100,
+    kind: "brief",
+    channel: "subthread",
+  }));
+
+  const bbSnap: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot(null),
+    exists: true,
+    rootThreadId: "thr_root_honey",
+    members: [bbRoot, heavySub],
+    messages: briefMsgs,
+    totalMessages: briefMsgs.length,
+  };
+
+  const hybrid = mergeSwarmAndBbSubthreads(nativeSnap, bbSnap);
+  const cells = buildHiveCells(hybrid);
+  const hubCell = cells.find((c) => c.id === "bb__hub");
+  const swarmCell = cells.find((c) => c.id === "swarm-build");
+  const subCell = cells.find((c) => c.cellSource === "bb-thread" && !c.isHubOrchestrator);
+  assert.ok(hubCell && swarmCell && subCell);
+
+  // Worker sharePct must sum cleanly across worker cells only (excluding hub)
+  assert.equal(swarmCell.honey.sharePct + subCell.honey.sharePct, 100);
+  // Hub reflects its subthread's work instead of staying dry or hijacking worker shares
+  assert.ok(hubCell.honey.workUnits >= subCell.honey.workUnits);
+  assert.ok(hubCell.honey.level >= 2);
+
+  // Queen honey sums only worker cells (no double-counting bb__hub's copy of subthread work)
+  const layout = computeHiveLayout({
+    cells,
+    coordinator: hybrid.members.find((m) => m.role === "coordinator")!,
+    containerWidth: 900,
+    zoomScale: 1,
+  });
+  assert.equal(layout.queenHoney.steps, swarmCell.honey.steps + subCell.honey.steps);
+  assert.equal(layout.queenHoney.tokens, swarmCell.honey.tokens + subCell.honey.tokens);
+});
+
+test("HexSurfaceTexture renders strictly on empty ambient cells and server readSubthreadEvents stays within safe BB API limits", () => {
+  const mapSrc = readFileSync(join(process.cwd(), "hive-map.tsx"), "utf8");
+  const textureCalls = mapSrc.match(/<HexSurfaceTexture\b/g) ?? [];
+  assert.equal(
+    textureCalls.length,
+    1,
+    "HexSurfaceTexture must render only once inside empty ambientHexes (never inside Queen or active chambers)",
+  );
+  assert.doesNotMatch(mapSrc, /mode="chamber"/, "Active bee chambers must not draw ambient circuit/crater/crystal textures");
+
+  const serverSrc = readFileSync(join(process.cwd(), "server.ts"), "utf8");
+  const limitMatches = [...serverSrc.matchAll(/limit:\s*"(\d+)"/g)].map((m) => Number(m[1]));
+  assert.ok(limitMatches.length > 0, "Expected explicit event page limits in server.ts");
+  for (const lim of limitMatches) {
+    assert.ok(lim <= 100, `BB threads.events.list limit must stay <= 100, found ${lim}`);
+  }
+  assert.match(serverSrc, /bb\.sdk\.threads\.context\(/, "Expected threads.context fallback for subthread token usage");
+  assert.match(
+    serverSrc,
+    /typeof thread\.archivedAt === "number"/,
+    "Expected readSubthreadEvents to skip archived subthreads",
   );
 });

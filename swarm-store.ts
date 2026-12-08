@@ -138,8 +138,31 @@ function persistDocked(value: boolean): void {
   }
 }
 
+const SNAPSHOT_SUMMARY_GRACE_MS = 10_000;
+const LOCAL_CREATED_TS_RE = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/;
+
+function parseSummaryCreatedMs(raw: string | null): number {
+  if (!raw) return 0;
+  const trimmed = raw.trim();
+  const local = LOCAL_CREATED_TS_RE.exec(trimmed);
+  if (local) {
+    const ms = new Date(
+      Number(local[1]),
+      Number(local[2]) - 1,
+      Number(local[3]),
+      Number(local[4]),
+      Number(local[5]),
+      Number(local[6]),
+    ).getTime();
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 const summariesMap = new Map<string, SwarmThreadSummary>();
 const snapshotsMap = new Map<string, SwarmBoardSnapshot>();
+const snapshotUpdatedAtMap = new Map<string, number>();
 const threadTitlesMap = new Map<string, string>();
 const parentByThreadId = new Map<string, string>();
 const liveSwarmVisibleThreads = new Set<string>();
@@ -184,13 +207,28 @@ function summaryChanged(prev: SwarmThreadSummary | undefined, next: SwarmThreadS
 }
 
 export function upsertSwarmSummaries(items: readonly SwarmThreadSummary[]): void {
+  const now = Date.now();
   let changed = false;
   for (const item of items) {
-    if (summaryChanged(summariesMap.get(item.threadId), item)) {
-      summariesMap.set(item.threadId, item);
+    const prev = summariesMap.get(item.threadId);
+    // Transient 4.5s summary probe errors must never erase an already-known swarm.
+    if (prev?.exists && !item.exists) {
+      continue;
+    }
+    // Avoid overwriting fresh detailed snapshot telemetry while the live board poll is active.
+    const snapAt = snapshotUpdatedAtMap.get(item.threadId);
+    if (prev?.exists && snapAt !== undefined && now - snapAt < SNAPSHOT_SUMMARY_GRACE_MS) {
+      continue;
+    }
+    const next: SwarmThreadSummary = {
+      ...item,
+      createdAt: item.createdAt ?? prev?.createdAt ?? null,
+    };
+    if (summaryChanged(prev, next)) {
+      summariesMap.set(item.threadId, next);
       changed = true;
     }
-    if (item.exists && !lastActiveSwarmThreadId) {
+    if (next.exists && !lastActiveSwarmThreadId) {
       lastActiveSwarmThreadId = item.threadId;
       changed = true;
     }
@@ -201,11 +239,18 @@ export function upsertSwarmSummaries(items: readonly SwarmThreadSummary[]): void
 export function recordSwarmSnapshot(threadId: string, snap: SwarmBoardSnapshot): void {
   if (snap.exists) {
     snapshotsMap.set(threadId, snap);
+    snapshotUpdatedAtMap.set(threadId, Date.now());
   } else {
     snapshotsMap.delete(threadId);
+    snapshotUpdatedAtMap.delete(threadId);
   }
-  const summary = deriveSummaryFromSnapshot(threadId, snap);
-  let changed = summaryChanged(summariesMap.get(threadId), summary);
+  const rawSummary = deriveSummaryFromSnapshot(threadId, snap);
+  const prev = summariesMap.get(threadId);
+  const summary: SwarmThreadSummary = {
+    ...rawSummary,
+    createdAt: rawSummary.createdAt ?? prev?.createdAt ?? null,
+  };
+  let changed = summaryChanged(prev, summary);
   summariesMap.set(threadId, summary);
   if (summary.exists && lastVisitedHostThreadId === threadId && pinnedSwarmThreadId === null) {
     if (lastActiveSwarmThreadId !== threadId) {
@@ -452,12 +497,10 @@ export function getSwarmSummary(threadId: string): SwarmThreadSummary | undefine
 export function getAllKnownSwarms(): SwarmThreadSummary[] {
   const existing = [...summariesMap.values()].filter((s) => s.exists);
   existing.sort((a, b) => {
-    if (a.active !== b.active) return a.active ? -1 : 1;
-    if (a.workingCount !== b.workingCount) return b.workingCount - a.workingCount;
-    const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
-    const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
-    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return tb - ta;
-    return (a.title ?? a.threadId).localeCompare(b.title ?? b.threadId);
+    const ta = parseSummaryCreatedMs(a.createdAt);
+    const tb = parseSummaryCreatedMs(b.createdAt);
+    if (ta !== tb) return tb - ta;
+    return a.threadId.localeCompare(b.threadId);
   });
   return existing;
 }

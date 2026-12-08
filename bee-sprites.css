@@ -322,16 +322,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 13px;
-  height: 13px;
-  padding: 1px;
-  border-radius: 999px;
-  background: radial-gradient(
-    circle,
-    rgba(16, 10, 4, 0.72) 0%,
-    rgba(16, 10, 4, 0.34) 58%,
-    transparent 82%
-  );
+  width: 11px;
+  height: 11px;
+  background: none;
+  filter: none;
   opacity: 0;
   --hx: 18px;
   --hy: -20px;

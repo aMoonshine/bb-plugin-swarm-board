@@ -684,7 +684,8 @@ function svgArcPath(cx: number, cy: number, r: number, startDeg: number, endDeg:
 }
 
 /**
- * Deterministic thematic surface pattern rendered cleanly inside empty hexes and active chambers.
+ * Deterministic thematic surface pattern rendered strictly inside empty ambient hexes
+ * (never inside occupied/active bee chambers).
  * `"honeycomb"` renders nothing so the default Golden Honeycomb wax remains untouched.
  */
 const HexSurfaceTexture = memo(function HexSurfaceTexture({
@@ -695,7 +696,6 @@ const HexSurfaceTexture = memo(function HexSurfaceTexture({
   seed,
   strokeColor,
   highlightColor,
-  mode,
 }: {
   pattern: HiveSurfacePattern;
   cx: number;
@@ -704,184 +704,117 @@ const HexSurfaceTexture = memo(function HexSurfaceTexture({
   seed: string;
   strokeColor: string;
   highlightColor: string;
-  mode: "ambient" | "chamber";
 }) {
   if (pattern === "honeycomb" || R < 16) return null;
   const rand = makeSeededRand(seed);
-  const isAmbient = mode === "ambient";
 
   if (pattern === "lunar-craters") {
-    if (isAmbient) {
-      const a1 = rand() * 360;
-      const r1 = R * (0.19 + rand() * 0.08);
-      const d1 = R * (0.11 + rand() * 0.14);
-      const c1 = polarPt(cx, cy, d1, a1);
+    const a1 = rand() * 360;
+    const r1 = R * (0.19 + rand() * 0.08);
+    const d1 = R * (0.11 + rand() * 0.14);
+    const c1 = polarPt(cx, cy, d1, a1);
 
-      const a2 = a1 + 135 + rand() * 90;
-      const r2 = R * (0.1 + rand() * 0.055);
-      const d2 = Math.min(R * 0.56 - r2, R * (0.28 + rand() * 0.14));
-      const c2 = polarPt(cx, cy, Math.max(R * 0.14, d2), a2);
+    const a2 = a1 + 135 + rand() * 90;
+    const r2 = R * (0.1 + rand() * 0.055);
+    const d2 = Math.min(R * 0.56 - r2, R * (0.28 + rand() * 0.14));
+    const c2 = polarPt(cx, cy, Math.max(R * 0.14, d2), a2);
 
-      const micros = [0, 1, 2].map((idx) => {
-        const ma = a1 + 70 + idx * 108 + (rand() - 0.5) * 34;
-        const mr = Math.max(1.2, R * (0.042 + rand() * 0.025));
-        const md = Math.min(R * 0.66 - mr, R * (0.32 + rand() * 0.22));
-        const mp = polarPt(cx, cy, md, ma);
-        return { x: mp[0], y: mp[1], r: mr };
-      });
-
-      return (
-        <g className="pointer-events-none" aria-hidden="true">
-          {/* Primary lunar crater: shaded regolith depression + upper-left cast rim + sunlit lower-right crescent */}
-          <circle
-            cx={c1[0].toFixed(1)}
-            cy={c1[1].toFixed(1)}
-            r={(r1 * 1.16).toFixed(1)}
-            fill="none"
-            stroke={highlightColor}
-            strokeOpacity={0.11}
-            strokeWidth={0.85}
-          />
-          <circle
-            cx={c1[0].toFixed(1)}
-            cy={c1[1].toFixed(1)}
-            r={r1.toFixed(1)}
-            fill="#04070E"
-            fillOpacity={0.42}
-          />
-          <circle
-            cx={(c1[0] - r1 * 0.14).toFixed(1)}
-            cy={(c1[1] - r1 * 0.14).toFixed(1)}
-            r={(r1 * 0.72).toFixed(1)}
-            fill="#02040A"
-            fillOpacity={0.28}
-          />
-          <path
-            d={svgArcPath(c1[0], c1[1], r1, 185, 315)}
-            fill="none"
-            stroke="#02040A"
-            strokeOpacity={0.48}
-            strokeWidth={1.15}
-            strokeLinecap="round"
-          />
-          <path
-            d={svgArcPath(c1[0], c1[1], r1, 10, 138)}
-            fill="none"
-            stroke={highlightColor}
-            strokeOpacity={0.36}
-            strokeWidth={1.1}
-            strokeLinecap="round"
-          />
-
-          {/* Secondary crater */}
-          <circle
-            cx={c2[0].toFixed(1)}
-            cy={c2[1].toFixed(1)}
-            r={r2.toFixed(1)}
-            fill="#04070E"
-            fillOpacity={0.35}
-          />
-          <path
-            d={svgArcPath(c2[0], c2[1], r2, 188, 312)}
-            fill="none"
-            stroke="#02040A"
-            strokeOpacity={0.38}
-            strokeWidth={0.85}
-            strokeLinecap="round"
-          />
-          <path
-            d={svgArcPath(c2[0], c2[1], r2, 12, 136)}
-            fill="none"
-            stroke={highlightColor}
-            strokeOpacity={0.28}
-            strokeWidth={0.85}
-            strokeLinecap="round"
-          />
-
-          {/* Micro-craters */}
-          {micros.map((m, i) => (
-            <g key={`mc-${i}`}>
-              <circle
-                cx={m.x.toFixed(1)}
-                cy={m.y.toFixed(1)}
-                r={m.r.toFixed(1)}
-                fill="#03060C"
-                fillOpacity={0.36}
-              />
-              <path
-                d={svgArcPath(m.x, m.y, m.r, 15, 135)}
-                fill="none"
-                stroke={highlightColor}
-                strokeOpacity={0.24}
-                strokeWidth={0.65}
-                strokeLinecap="round"
-              />
-            </g>
-          ))}
-        </g>
-      );
-    }
-
-    // Active chamber lunar regolith: tasteful crater rings around the floor perimeter
-    const ca1 = rand() * 360;
-    const cr1 = R * (0.14 + rand() * 0.05);
-    const cd1 = R * 0.38;
-    const cp1 = polarPt(cx, cy, cd1, ca1);
-    const ca2 = ca1 + 150 + rand() * 60;
-    const cr2 = R * (0.08 + rand() * 0.04);
-    const cp2 = polarPt(cx, cy, R * 0.42, ca2);
-    const cp3 = polarPt(cx, cy, R * 0.24, ca1 + 255);
+    const micros = [0, 1, 2].map((idx) => {
+      const ma = a1 + 70 + idx * 108 + (rand() - 0.5) * 34;
+      const mr = Math.max(1.2, R * (0.042 + rand() * 0.025));
+      const md = Math.min(R * 0.66 - mr, R * (0.32 + rand() * 0.22));
+      const mp = polarPt(cx, cy, md, ma);
+      return { x: mp[0], y: mp[1], r: mr };
+    });
 
     return (
       <g className="pointer-events-none" aria-hidden="true">
+        {/* Primary lunar crater: shaded regolith depression + upper-left cast rim + sunlit lower-right crescent */}
         <circle
-          cx={cp1[0].toFixed(1)}
-          cy={cp1[1].toFixed(1)}
-          r={cr1.toFixed(1)}
-          fill="#050914"
-          fillOpacity={0.2}
-          stroke={strokeColor}
-          strokeOpacity={0.14}
-          strokeWidth={0.7}
-        />
-        <path
-          d={svgArcPath(cp1[0], cp1[1], cr1, 14, 138)}
+          cx={c1[0].toFixed(1)}
+          cy={c1[1].toFixed(1)}
+          r={(r1 * 1.16).toFixed(1)}
           fill="none"
           stroke={highlightColor}
-          strokeOpacity={0.24}
-          strokeWidth={0.95}
-          strokeLinecap="round"
+          strokeOpacity={0.11}
+          strokeWidth={0.85}
         />
         <circle
-          cx={cp2[0].toFixed(1)}
-          cy={cp2[1].toFixed(1)}
-          r={cr2.toFixed(1)}
-          fill="#050914"
-          fillOpacity={0.17}
-        />
-        <path
-          d={svgArcPath(cp2[0], cp2[1], cr2, 16, 134)}
-          fill="none"
-          stroke={highlightColor}
-          strokeOpacity={0.2}
-          strokeWidth={0.75}
-          strokeLinecap="round"
+          cx={c1[0].toFixed(1)}
+          cy={c1[1].toFixed(1)}
+          r={r1.toFixed(1)}
+          fill="#04070E"
+          fillOpacity={0.42}
         />
         <circle
-          cx={cp3[0].toFixed(1)}
-          cy={cp3[1].toFixed(1)}
-          r={(R * 0.055).toFixed(1)}
-          fill="#050914"
-          fillOpacity={0.2}
+          cx={(c1[0] - r1 * 0.14).toFixed(1)}
+          cy={(c1[1] - r1 * 0.14).toFixed(1)}
+          r={(r1 * 0.72).toFixed(1)}
+          fill="#02040A"
+          fillOpacity={0.28}
         />
         <path
-          d={svgArcPath(cp3[0], cp3[1], R * 0.055, 15, 135)}
+          d={svgArcPath(c1[0], c1[1], r1, 185, 315)}
           fill="none"
-          stroke={highlightColor}
-          strokeOpacity={0.22}
-          strokeWidth={0.65}
+          stroke="#02040A"
+          strokeOpacity={0.48}
+          strokeWidth={1.15}
           strokeLinecap="round"
         />
+        <path
+          d={svgArcPath(c1[0], c1[1], r1, 10, 138)}
+          fill="none"
+          stroke={highlightColor}
+          strokeOpacity={0.36}
+          strokeWidth={1.1}
+          strokeLinecap="round"
+        />
+
+        {/* Secondary crater */}
+        <circle
+          cx={c2[0].toFixed(1)}
+          cy={c2[1].toFixed(1)}
+          r={r2.toFixed(1)}
+          fill="#04070E"
+          fillOpacity={0.35}
+        />
+        <path
+          d={svgArcPath(c2[0], c2[1], r2, 188, 312)}
+          fill="none"
+          stroke="#02040A"
+          strokeOpacity={0.38}
+          strokeWidth={0.85}
+          strokeLinecap="round"
+        />
+        <path
+          d={svgArcPath(c2[0], c2[1], r2, 12, 136)}
+          fill="none"
+          stroke={highlightColor}
+          strokeOpacity={0.28}
+          strokeWidth={0.85}
+          strokeLinecap="round"
+        />
+
+        {/* Micro-craters */}
+        {micros.map((m, i) => (
+          <g key={`mc-${i}`}>
+            <circle
+              cx={m.x.toFixed(1)}
+              cy={m.y.toFixed(1)}
+              r={m.r.toFixed(1)}
+              fill="#03060C"
+              fillOpacity={0.36}
+            />
+            <path
+              d={svgArcPath(m.x, m.y, m.r, 15, 135)}
+              fill="none"
+              stroke={highlightColor}
+              strokeOpacity={0.24}
+              strokeWidth={0.65}
+              strokeLinecap="round"
+            />
+          </g>
+        ))}
       </g>
     );
   }
@@ -897,8 +830,8 @@ const HexSurfaceTexture = memo(function HexSurfaceTexture({
     const pEndB = polarPt(cx, cy, R * 0.56, baseAngle + 280);
 
     const viaR = Math.max(1.5, R * 0.042);
-    const lineOp = isAmbient ? 0.3 : 0.19;
-    const nodeOp = isAmbient ? 0.42 : 0.25;
+    const lineOp = 0.3;
+    const nodeOp = 0.42;
 
     return (
       <g className="pointer-events-none" aria-hidden="true">
@@ -907,7 +840,7 @@ const HexSurfaceTexture = memo(function HexSurfaceTexture({
           fill="none"
           stroke={strokeColor}
           strokeOpacity={lineOp}
-          strokeWidth={isAmbient ? 0.95 : 0.85}
+          strokeWidth={0.95}
           strokeLinecap="round"
           strokeLinejoin="round"
         />
@@ -956,21 +889,17 @@ const HexSurfaceTexture = memo(function HexSurfaceTexture({
   const fB1 = polarPt(cx, cy, R * 0.7, 55 + tilt);
   const fB2 = polarPt(cx, cy, R * 0.2, 115 + tilt);
 
-  const fillOpA = isAmbient ? 0.085 : 0.055;
-  const fillOpB = isAmbient ? 0.06 : 0.04;
-  const lineOp = isAmbient ? 0.28 : 0.17;
-
   return (
     <g className="pointer-events-none" aria-hidden="true">
       <path
         d={quadPath(fA0, fA1, fA2, fA3)}
         fill={highlightColor}
-        fillOpacity={fillOpA}
+        fillOpacity={0.085}
       />
       <path
         d={`M${fB0[0].toFixed(1)} ${fB0[1].toFixed(1)} L${fB1[0].toFixed(1)} ${fB1[1].toFixed(1)} L${fB2[0].toFixed(1)} ${fB2[1].toFixed(1)} Z`}
         fill={strokeColor}
-        fillOpacity={fillOpB}
+        fillOpacity={0.06}
       />
       <line
         x1={fA0[0].toFixed(1)}
@@ -978,7 +907,7 @@ const HexSurfaceTexture = memo(function HexSurfaceTexture({
         x2={fA2[0].toFixed(1)}
         y2={fA2[1].toFixed(1)}
         stroke={highlightColor}
-        strokeOpacity={lineOp}
+        strokeOpacity={0.28}
         strokeWidth={0.8}
         strokeLinecap="round"
       />
@@ -988,7 +917,7 @@ const HexSurfaceTexture = memo(function HexSurfaceTexture({
         x2={fA3[0].toFixed(1)}
         y2={fA3[1].toFixed(1)}
         stroke={highlightColor}
-        strokeOpacity={lineOp * 0.68}
+        strokeOpacity={0.19}
         strokeWidth={0.7}
         strokeLinecap="round"
       />
@@ -1701,7 +1630,6 @@ export function HexHiveMap({
     Math.abs(effectiveSkin.bees.defaultHueShift) > 0.5;
   const waxRimColor = mixSvgColor(effectiveSkin.activeCells.honeyMid, effectiveSkin.activeCells.centerGlow, 0.34);
   const activeBevelHighlight = mixSvgColor(effectiveSkin.activeCells.centerGlow, "#FFFBEB", 0.45);
-  const activeTextureStroke = mixSvgColor(effectiveSkin.activeCells.honeyMid, effectiveSkin.activeCells.centerGlow, 0.25);
 
   useLayoutEffect(() => {
     const el = viewportRef.current;
@@ -2500,7 +2428,6 @@ export function HexHiveMap({
                       seed={`amb:${ah.key}`}
                       strokeColor={effectiveSkin.emptyCells.stroke}
                       highlightColor={effectiveSkin.emptyCells.bevelHighlight}
-                      mode="ambient"
                     />
                     {/* Smooth sunlit top-left bevel highlight scaling with neighbor warmth */}
                     <path
@@ -2585,16 +2512,6 @@ export function HexHiveMap({
                 strokeWidth={selectedAgent === coordinator?.name ? 2.4 : 1.8}
               />
               <g clipPath={`url(#${svgUid}-queen-honey-clip)`}>
-                <HexSurfaceTexture
-                  pattern={effectiveSkin.surfacePattern}
-                  cx={ox}
-                  cy={oy}
-                  R={R}
-                  seed="queen-chamber"
-                  strokeColor={activeTextureStroke}
-                  highlightColor={activeBevelHighlight}
-                  mode="chamber"
-                />
                 <HoneyChamberFill
                   svgUid={svgUid}
                   cx={ox}
@@ -2815,16 +2732,6 @@ export function HexHiveMap({
                   )}
                   {/* Top-Down 3D Depth-Well Cavity & 8-stage Concentric Liquid Honey Fill */}
                   <g clipPath={`url(#${svgUid}-honey-clip-${idx})`}>
-                    <HexSurfaceTexture
-                      pattern={effectiveSkin.surfacePattern}
-                      cx={cx}
-                      cy={cy}
-                      R={R}
-                      seed={`cell:${cell.id}`}
-                      strokeColor={activeTextureStroke}
-                      highlightColor={activeBevelHighlight}
-                      mode="chamber"
-                    />
                     <HoneyChamberFill
                       svgUid={svgUid}
                       cx={cx}

@@ -35,11 +35,11 @@ const N4: ReadonlyArray<[number, number]> = [
 ];
 
 const GOLD_HEX_BG_SVG = encodeURIComponent(
-  "<svg xmlns='http://www.w3.org/2000/svg' width='28' height='24.25' viewBox='0 0 28 24.25'><path d='M14 0l12.12 7v14l-12.12 7L1.88 21V7z' fill='none' stroke='rgba(251,191,36,0.22)' stroke-width='1.1'/></svg>",
+  "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='13.86' viewBox='0 0 24 13.86'><path d='M0 3.465L4 10.395H12L16 3.465H24M0 3.465L4 -3.465M12 -3.465L16 3.465M0 17.325L4 10.395M12 10.395L16 17.325' fill='none' stroke='rgba(251,191,36,0.22)' stroke-width='1.05' stroke-linejoin='round'/></svg>",
 ).replace(/'/g, "%27");
 
 const SOFT_HEX_BG_SVG = encodeURIComponent(
-  "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='20.78' viewBox='0 0 24 20.78'><path d='M12 0l10.39 6v12L12 24 1.61 18V6z' fill='none' stroke='rgba(255,215,120,0.12)' stroke-width='1'/></svg>",
+  "<svg xmlns='http://www.w3.org/2000/svg' width='21' height='12.12' viewBox='0 0 21 12.12'><path d='M0 3.03L3.5 9.09H10.5L14 3.03H21M0 3.03L3.5 -3.03M10.5 -3.03L14 3.03M0 15.15L3.5 9.09M10.5 9.09L14 15.15' fill='none' stroke='rgba(255,215,120,0.14)' stroke-width='1' stroke-linejoin='round'/></svg>",
 ).replace(/'/g, "%27");
 
 export function beeNameHash(s: string): number {
@@ -166,18 +166,24 @@ export function beeTileStyle(
     return {
       backgroundColor: isCoordinator ? "#241908" : "#1C1610",
       backgroundImage: `radial-gradient(circle at 32% 28%, rgba(250, 204, 21, 0.24), rgba(18, 13, 8, 0.94)), url("data:image/svg+xml,${GOLD_HEX_BG_SVG}")`,
+      backgroundSize: "100% 100%, 24px 13.86px",
+      backgroundRepeat: "no-repeat, repeat",
     };
   }
   if (isCoordinator || name === "coordinator") {
     return {
       backgroundColor: "#261A09",
       backgroundImage: `radial-gradient(circle at 32% 28%, rgba(251,191,36,0.28), rgba(28,18,6,0.92)), url("data:image/svg+xml,${GOLD_HEX_BG_SVG}")`,
+      backgroundSize: "100% 100%, 24px 13.86px",
+      backgroundRepeat: "no-repeat, repeat",
     };
   }
   const accent = beeAccentColor(name, false);
   return {
     backgroundColor: `color-mix(in srgb, ${accent} 20%, #1d150b)`,
     backgroundImage: `radial-gradient(circle at 30% 25%, color-mix(in srgb, ${accent} 26%, transparent), transparent 72%), url("data:image/svg+xml,${SOFT_HEX_BG_SVG}")`,
+    backgroundSize: "100% 100%, 21px 12.12px",
+    backgroundRepeat: "no-repeat, repeat",
   };
 }
 

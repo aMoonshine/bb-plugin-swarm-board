@@ -24,7 +24,7 @@ export { swarmRpcContract };
 
 const MAX_THREAD_IDENTITY_CACHE = 256;
 const MAX_SUBTHREAD_DESCENDANTS = 32;
-const SUBTHREAD_EVENTS_CACHE_TTL_MS = 15_000;
+const SUBTHREAD_EVENTS_CACHE_TTL_MS = 30_000;
 const SUBTHREAD_SUMMARY_CACHE_TTL_MS = 3_500;
 const SLASH_BOARD_RE = /^\/swarm(?:\s+board|-board)$/i;
 
@@ -133,6 +133,7 @@ export default async function plugin(bb: BbPluginApi) {
   const threadIdentityCache = new BoundedCache<string, CachedThreadTarget>(MAX_THREAD_IDENTITY_CACHE);
   const subthreadEventsCache = new BoundedCache<string, CachedSubthreadEvents>(MAX_THREAD_IDENTITY_CACHE);
   const subthreadSummaryCache = new BoundedCache<string, CachedSubthreadSummary>(MAX_THREAD_IDENTITY_CACHE);
+  const archivedThreadCache = new BoundedCache<string, BbThreadLike>(MAX_THREAD_IDENTITY_CACHE);
   const childToRootCache = new BoundedCache<string, string>(MAX_THREAD_IDENTITY_CACHE);
   let threadEventsRevision = 0;
 
@@ -141,6 +142,7 @@ export default async function plugin(bb: BbPluginApi) {
     threadIdentityCache.delete(threadId);
     subthreadEventsCache.delete(threadId);
     subthreadSummaryCache.delete(threadId);
+    archivedThreadCache.delete(threadId);
     const parentRoot = childToRootCache.get(threadId);
     if (parentRoot) subthreadSummaryCache.delete(parentRoot);
   }
@@ -271,6 +273,11 @@ export default async function plugin(bb: BbPluginApi) {
     thread: BbThreadLike,
     signal: AbortSignal,
   ): Promise<BbThreadEventLike[]> {
+    // Archived subthreads are hidden by default and immutable; skip event polling to keep large hives snappy.
+    if (typeof thread.archivedAt === "number" && Number.isFinite(thread.archivedAt)) {
+      return [];
+    }
+
     const now = Date.now();
     const updatedAt = typeof thread.updatedAt === "number" ? thread.updatedAt : null;
     const st = (thread.status ?? "idle").toLowerCase();
@@ -287,16 +294,38 @@ export default async function plugin(bb: BbPluginApi) {
       return cached.events;
     }
 
+    let recent: BbThreadEventLike[];
     try {
-      const recent = (await bb.sdk.threads.events.list({
+      recent = (await bb.sdk.threads.events.list({
         threadId: thread.id,
         order: "desc",
-        limit: "60",
+        limit: "100",
         signal,
       })) as unknown as BbThreadEventLike[];
+    } catch (err) {
+      bb.log.warn(
+        `readSubthreadEvents failed for ${thread.id}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return cached?.events ?? [];
+    }
 
-      let combined = recent;
-      if (!recent.some((ev) => ev.type === "client/turn/requested")) {
+    const combined = [...recent];
+    const seenSeq = new Set<number>();
+    for (const ev of recent) {
+      if (typeof ev.seq === "number") seenSeq.add(ev.seq);
+    }
+    const appendUnique = (items: readonly BbThreadEventLike[]) => {
+      for (const e of items) {
+        if (typeof e.seq === "number") {
+          if (seenSeq.has(e.seq)) continue;
+          seenSeq.add(e.seq);
+        }
+        combined.push(e);
+      }
+    };
+
+    if (!recent.some((ev) => ev.type === "client/turn/requested")) {
+      try {
         const requests = (await bb.sdk.threads.events.list({
           threadId: thread.id,
           types: ["client/turn/requested"],
@@ -304,14 +333,64 @@ export default async function plugin(bb: BbPluginApi) {
           limit: "6",
           signal,
         })) as unknown as BbThreadEventLike[];
-        const seenSeq = new Set(recent.map((e) => e.seq));
-        combined = [...recent, ...requests.filter((e) => !seenSeq.has(e.seq))];
+        appendUnique(requests);
+      } catch {
+        /* keep primary events */
       }
-      subthreadEventsCache.set(thread.id, { updatedAt, fetchedAtMs: now, events: combined });
-      return combined;
-    } catch {
-      return cached?.events ?? [];
     }
+
+    if (recent.length >= 100) {
+      try {
+        const startedItems = (await bb.sdk.threads.events.list({
+          threadId: thread.id,
+          types: ["item/started"],
+          order: "desc",
+          limit: "100",
+          signal,
+        })) as unknown as BbThreadEventLike[];
+        appendUnique(startedItems);
+      } catch {
+        /* keep primary events */
+      }
+    }
+
+    if (!recent.some((ev) => ev.type === "thread/tokenUsage/updated")) {
+      try {
+        const tokenUsage = (await bb.sdk.threads.events.list({
+          threadId: thread.id,
+          types: ["thread/tokenUsage/updated"],
+          order: "desc",
+          limit: "1",
+          signal,
+        })) as unknown as BbThreadEventLike[];
+        appendUnique(tokenUsage);
+      } catch {
+        /* optional tokenUsage fallback */
+      }
+    }
+
+    if (
+      !combined.some(
+        (ev) => ev.type === "thread/tokenUsage/updated" || ev.type === "thread/contextWindowUsage/updated",
+      )
+    ) {
+      try {
+        const ctx = await bb.sdk.threads.context({ threadId: thread.id, signal });
+        const usedTokens = ctx?.usage?.usedTokens;
+        if (typeof usedTokens === "number" && Number.isFinite(usedTokens) && usedTokens > 0) {
+          combined.push({
+            seq: -1,
+            type: "thread/contextWindowUsage/updated",
+            data: { contextWindowUsage: { usedTokens: Math.round(usedTokens) } },
+          });
+        }
+      } catch {
+        /* optional context fallback */
+      }
+    }
+
+    subthreadEventsCache.set(thread.id, { updatedAt, fetchedAtMs: now, events: combined });
+    return combined;
   }
 
   async function readBbThreadHive(
@@ -319,22 +398,34 @@ export default async function plugin(bb: BbPluginApi) {
     rootThreadOpt: BbThreadLike | null,
     signal: AbortSignal,
   ): Promise<SwarmBoardSnapshot> {
-    let descIds: string[] = [];
+    let liveDescIds: string[] = [];
+    let allDescIds: string[] = [];
     try {
-      const descRes = await bb.sdk.threads.experimental_listDescendants({
-        threadIds: [rootId],
-        includeArchived: true,
-        signal,
-      });
-      descIds = descRes.threads[0]?.descendantIds ?? [];
+      const [liveRes, allRes] = await Promise.all([
+        bb.sdk.threads.experimental_listDescendants({
+          threadIds: [rootId],
+          includeArchived: false,
+          signal,
+        }),
+        bb.sdk.threads.experimental_listDescendants({
+          threadIds: [rootId],
+          includeArchived: true,
+          signal,
+        }),
+      ]);
+      liveDescIds = liveRes.threads[0]?.descendantIds ?? [];
+      allDescIds = allRes.threads[0]?.descendantIds ?? [];
     } catch {
       return { ...emptySwarmBoardSnapshot(null), rootThreadId: rootId };
     }
-    if (descIds.length === 0) {
+    if (allDescIds.length === 0) {
       return { ...emptySwarmBoardSnapshot(null), rootThreadId: rootId };
     }
 
-    const cappedIds = descIds.slice(0, MAX_SUBTHREAD_DESCENDANTS);
+    // Prioritize non-archived live subthreads first so archived history never crowds out active bees.
+    const liveSet = new Set(liveDescIds);
+    const orderedIds = [...liveDescIds, ...allDescIds.filter((id) => !liveSet.has(id))];
+    const cappedIds = orderedIds.slice(0, MAX_SUBTHREAD_DESCENDANTS);
     let rootThread = rootThreadOpt;
     if (!rootThread) {
       try {
@@ -346,17 +437,25 @@ export default async function plugin(bb: BbPluginApi) {
     }
 
     const rawDetails = await mapWithConcurrency(cappedIds, 8, async (cid) => {
+      if (!liveSet.has(cid)) {
+        const cachedArch = archivedThreadCache.get(cid);
+        if (cachedArch) return cachedArch;
+      }
       try {
         const raw = await bb.sdk.threads.get({ threadId: cid, signal });
-        return unwrapBbThreadDetail(raw as BbThreadLike).thread;
+        const thread = unwrapBbThreadDetail(raw as BbThreadLike).thread;
+        if (typeof thread.archivedAt === "number" && Number.isFinite(thread.archivedAt)) {
+          archivedThreadCache.set(cid, thread);
+        }
+        return thread;
       } catch {
         return null;
       }
     });
 
-    const subthreads = rawDetails.filter(
-      (t): t is BbThreadLike => Boolean(t && !t.deletedAt && t.originKind !== "fork"),
-    );
+    const subthreads = rawDetails
+      .filter((t): t is BbThreadLike => Boolean(t && !t.deletedAt && t.originKind !== "fork"))
+      .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id));
     if (subthreads.length === 0) {
       return { ...emptySwarmBoardSnapshot(null), rootThreadId: rootId };
     }
@@ -411,7 +510,7 @@ export default async function plugin(bb: BbPluginApi) {
       messages,
       screenshots: [],
       totalMessages: messages.length,
-      truncated: descIds.length > MAX_SUBTHREAD_DESCENDANTS,
+      truncated: allDescIds.length > MAX_SUBTHREAD_DESCENDANTS,
       generatedAtMs: Date.now(),
       rootThreadId: rootId,
       hasNativeSwarm: false,
@@ -467,6 +566,7 @@ export default async function plugin(bb: BbPluginApi) {
       const override = currentSettings.appDataDirOverride.trim();
 
       const descMap = new Map<string, string[]>();
+      let descFailed = false;
       try {
         const descRes = await bb.sdk.threads.experimental_listDescendants({
           threadIds: uniqueIds,
@@ -477,6 +577,7 @@ export default async function plugin(bb: BbPluginApi) {
           if (row.descendantIds.length > 0) descMap.set(row.threadId, row.descendantIds);
         }
       } catch {
+        descFailed = true;
         /* fallback to native swarm summaries only */
       }
 
@@ -545,67 +646,81 @@ export default async function plugin(bb: BbPluginApi) {
         }
       };
 
-      const summaries = await mapWithConcurrency(uniqueIds, 8, async (threadId): Promise<SwarmThreadSummary> => {
-        let native: SwarmThreadSummary = {
-          threadId,
-          exists: false,
-          active: false,
-          workingCount: 0,
-          waitingCount: 0,
-          totalMembers: 0,
-          title: null,
-          createdAt: null,
-        };
-        const target = await resolveThreadTarget(threadId, signal);
-        if (target) {
-          try {
-            const res = await hostClient.call(
-              "readSwarmSummary",
-              {
-                providerThreadId: target.providerThreadId,
-                ...(override ? { appDataDirOverride: override } : {}),
-              },
-              { hostId: target.hostId, signal },
-            );
-            native = { threadId, ...res };
-          } catch {
-            /* keep empty native */
-          }
-        }
-
-        const descIds = descMap.get(threadId);
-        if (!descIds || descIds.length === 0) return native;
-        const sub = await resolveSubSummary(threadId, descIds);
-        if (!sub) return native;
-
-        if (!native.exists) {
-          return {
+      const rawSummaries = await mapWithConcurrency(
+        uniqueIds,
+        8,
+        async (threadId): Promise<SwarmThreadSummary | null> => {
+          let native: SwarmThreadSummary = {
             threadId,
-            exists: true,
-            active: sub.active,
-            workingCount: sub.workingCount,
-            waitingCount: sub.waitingCount,
-            totalMembers: sub.subthreadCount + 1,
-            title: sub.title,
-            createdAt: sub.createdAt,
+            exists: false,
+            active: false,
+            workingCount: 0,
+            waitingCount: 0,
+            totalMembers: 0,
+            title: null,
+            createdAt: null,
+          };
+          let nativeFailed = false;
+          const target = await resolveThreadTarget(threadId, signal);
+          if (target) {
+            try {
+              const res = await hostClient.call(
+                "readSwarmSummary",
+                {
+                  providerThreadId: target.providerThreadId,
+                  ...(override ? { appDataDirOverride: override } : {}),
+                },
+                { hostId: target.hostId, signal },
+              );
+              native = { threadId, ...res };
+            } catch {
+              nativeFailed = true;
+              /* keep empty native */
+            }
+          }
+
+          const descIds = descMap.get(threadId);
+          if (!descIds || descIds.length === 0) {
+            if (!native.exists && (nativeFailed || descFailed)) return null;
+            return native;
+          }
+          const sub = await resolveSubSummary(threadId, descIds);
+          if (!sub) {
+            if (!native.exists && nativeFailed) return null;
+            return native;
+          }
+
+          if (!native.exists) {
+            return {
+              threadId,
+              exists: true,
+              active: sub.active,
+              workingCount: sub.workingCount,
+              waitingCount: sub.waitingCount,
+              totalMembers: sub.subthreadCount + 1,
+              title: sub.title,
+              createdAt: sub.createdAt,
+              hasSubthreads: true,
+              subthreadCount: sub.subthreadCount,
+              rootThreadId: threadId,
+            };
+          }
+
+          return {
+            ...native,
+            active: native.active || sub.active,
+            workingCount: native.workingCount + sub.workingCount,
+            waitingCount: native.waitingCount + sub.waitingCount,
+            totalMembers: native.totalMembers + sub.subthreadCount + (sub.subthreadCount > 0 ? 1 : 0),
             hasSubthreads: true,
             subthreadCount: sub.subthreadCount,
             rootThreadId: threadId,
           };
-        }
-
-        return {
-          ...native,
-          active: native.active || sub.active,
-          workingCount: native.workingCount + sub.workingCount,
-          waitingCount: native.waitingCount + sub.waitingCount,
-          totalMembers: native.totalMembers + sub.subthreadCount,
-          hasSubthreads: true,
-          subthreadCount: sub.subthreadCount,
-          rootThreadId: threadId,
-        };
-      });
-      return { summaries };
+        },
+      );
+      return {
+        summaries: rawSummaries.filter((s): s is SwarmThreadSummary => s !== null),
+      };
     },
   });
 
@@ -637,6 +752,7 @@ export default async function plugin(bb: BbPluginApi) {
     threadIdentityCache.clear();
     subthreadEventsCache.clear();
     subthreadSummaryCache.clear();
+    archivedThreadCache.clear();
     childToRootCache.clear();
   });
 }

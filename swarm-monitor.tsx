@@ -1,0 +1,272 @@
+import { useEffect, useMemo, useRef } from "react";
+import {
+  experimental_useSidebarThreads,
+  useBbContext,
+  useRpc,
+  useSidebarSplitLayout,
+} from "@get-bb/plugin-sdk/app";
+import { swarmRpcContract } from "./swarm-contract.js";
+import {
+  getSwarmSummary,
+  notifyHostThreadChanged,
+  subscribeSwarmStore,
+  syncSidebarThreadTitles,
+  upsertSwarmSummaries,
+} from "./swarm-store.js";
+
+const SUMMARY_POLL_MS = 4500;
+const MAX_PROBED_THREADS = 45;
+const STYLE_ID = "swarm-board-header-hex-style";
+const BTN_CLASS = "swarm-hdr-hex-btn";
+const ACTIVE_CLASS = "swarm-hdr-hex-active";
+const IDLE_CLASS = "swarm-hdr-hex-idle";
+const HIDDEN_CHILD_CLASS = "swarm-hdr-hex-hidden";
+const SVG_CLASS = "swarm-hdr-hex-svg";
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const HEADER_HEX_CSS = `
+@keyframes swarm-hdr-core-glow {
+  0%, 100% { opacity: 0.88; filter: drop-shadow(0 0 3px rgba(251, 191, 36, 0.72)); }
+  50% { opacity: 1; filter: drop-shadow(0 0 7px rgba(253, 224, 71, 0.98)); }
+}
+button.${BTN_CLASS} {
+  gap: 0 !important;
+  padding-left: 6px !important;
+  padding-right: 6px !important;
+  min-width: 28px !important;
+  justify-content: center !important;
+  border-color: rgba(113, 113, 122, 0.28) !important;
+  background-color: rgba(18, 18, 20, 0.55) !important;
+  transition: border-color 180ms ease, background-color 180ms ease, transform 150ms ease !important;
+}
+button.${BTN_CLASS}:hover {
+  border-color: rgba(161, 161, 170, 0.52) !important;
+  background-color: rgba(28, 25, 21, 0.78) !important;
+}
+button.${BTN_CLASS} .${HIDDEN_CHILD_CLASS} {
+  display: none !important;
+}
+button.${BTN_CLASS} .${SVG_CLASS} {
+  width: 17px;
+  height: 17px;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+button.${BTN_CLASS} .swarm-hdr-outer {
+  fill: rgba(16, 15, 14, 0.85);
+  stroke: rgba(113, 113, 122, 0.72);
+  stroke-width: 1.85;
+  stroke-linejoin: round;
+  transition: stroke 180ms ease, fill 180ms ease;
+}
+button.${BTN_CLASS} .swarm-hdr-core {
+  fill: transparent;
+  stroke: rgba(113, 113, 122, 0.45);
+  stroke-width: 1.35;
+  stroke-linejoin: round;
+  transition: fill 180ms ease, stroke 180ms ease, filter 180ms ease;
+}
+button.${BTN_CLASS}.${IDLE_CLASS}:hover .swarm-hdr-outer {
+  stroke: rgba(212, 212, 216, 0.82);
+}
+button.${BTN_CLASS}.${ACTIVE_CLASS} {
+  border-color: rgba(161, 120, 48, 0.5) !important;
+  background-color: rgba(20, 15, 7, 0.84) !important;
+}
+button.${BTN_CLASS}.${ACTIVE_CLASS}:hover {
+  border-color: rgba(251, 191, 36, 0.72) !important;
+}
+button.${BTN_CLASS}.${ACTIVE_CLASS} .swarm-hdr-outer {
+  fill: rgba(20, 14, 6, 0.94);
+  stroke: rgba(146, 116, 62, 0.85);
+}
+button.${BTN_CLASS}.${ACTIVE_CLASS} .swarm-hdr-core {
+  fill: #fbbf24;
+  stroke: #fef08a;
+  stroke-width: 1.1;
+  animation: swarm-hdr-core-glow 2.2s ease-in-out infinite;
+}
+`;
+
+function createFlatHexSvg(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", SVG_CLASS);
+
+  const outer = document.createElementNS(SVG_NS, "path");
+  outer.setAttribute("class", "swarm-hdr-outer");
+  outer.setAttribute("d", "M21.8 12 16.9 20.5H7.1L2.2 12 7.1 3.5h9.8L21.8 12Z");
+
+  const core = document.createElementNS(SVG_NS, "path");
+  core.setAttribute("class", "swarm-hdr-core");
+  core.setAttribute("d", "M16.5 12 14.25 15.9H9.75L7.5 12 9.75 8.1h4.5L16.5 12Z");
+
+  svg.appendChild(outer);
+  svg.appendChild(core);
+  return svg;
+}
+
+function isSwarmHeaderButton(btn: HTMLButtonElement): boolean {
+  if (
+    btn.closest(
+      '[role="menu"], [role="menuitem"], [role="listbox"], [role="tablist"], [data-bb-plugin="swarm-board"], nav',
+    )
+  ) {
+    return false;
+  }
+  const text = btn.textContent?.replace(/\s+/g, " ").trim() ?? "";
+  if (text !== "Swarm") return false;
+  if (btn.innerHTML.includes("swarm-board")) return true;
+  const hasIconEl = Boolean(btn.querySelector('svg, img, [style*="mask"]'));
+  return hasIconEl && Boolean(btn.closest("header, [data-split-pane-id]"));
+}
+
+function decorateSwarmHeaderButton(btn: HTMLButtonElement): void {
+  for (const child of Array.from(btn.childNodes)) {
+    if (child instanceof Element && child.classList.contains(SVG_CLASS)) continue;
+    if (child.nodeType === Node.TEXT_NODE && child.textContent?.trim()) {
+      const wrap = document.createElement("span");
+      wrap.className = HIDDEN_CHILD_CLASS;
+      wrap.textContent = child.textContent;
+      child.parentNode?.replaceChild(wrap, child);
+      continue;
+    }
+    if (child instanceof HTMLElement || child instanceof SVGElement) {
+      child.classList.add(HIDDEN_CHILD_CLASS);
+    }
+  }
+  if (!btn.querySelector(`.${SVG_CLASS}`)) {
+    btn.appendChild(createFlatHexSvg());
+  }
+}
+
+export function SwarmGlobalMonitor() {
+  const { threads } = experimental_useSidebarThreads();
+  const { threadId } = useBbContext();
+  const split = useSidebarSplitLayout();
+  const rpc = useRpc<typeof swarmRpcContract>();
+
+  const focusedThreadId = split?.panes.find((p) => p.isFocused)?.threadId ?? threadId ?? null;
+  const focusedRef = useRef<string | null>(focusedThreadId);
+  focusedRef.current = focusedThreadId;
+
+  const paneThreadsRef = useRef<Map<string, string>>(new Map());
+  const paintRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    syncSidebarThreadTitles(threads);
+  }, [threads]);
+
+  useEffect(() => {
+    const nextMap = new Map<string, string>();
+    for (const pane of split?.panes ?? []) {
+      if (pane.threadId) nextMap.set(pane.paneId, pane.threadId);
+    }
+    paneThreadsRef.current = nextMap;
+    paintRef.current();
+  }, [split]);
+
+  useEffect(() => {
+    if (focusedThreadId) {
+      notifyHostThreadChanged(focusedThreadId);
+    }
+    paintRef.current();
+  }, [focusedThreadId]);
+
+  const probeIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (focusedThreadId) ids.add(focusedThreadId);
+    for (const pane of split?.panes ?? []) {
+      if (pane.threadId) ids.add(pane.threadId);
+    }
+    for (const t of threads) {
+      if (ids.size >= MAX_PROBED_THREADS) break;
+      ids.add(t.id);
+    }
+    return [...ids];
+  }, [focusedThreadId, split, threads]);
+
+  const probeIdsKey = probeIds.join(",");
+  const probeIdsRef = useRef<string[]>(probeIds);
+  probeIdsRef.current = probeIds;
+
+  useEffect(() => {
+    let active = true;
+    const runProbe = () => {
+      const ids = probeIdsRef.current;
+      if (ids.length === 0) return;
+      rpc
+        .call("getSwarmSummaries", { threadIds: ids })
+        .then((res) => {
+          if (!active) return;
+          if (Array.isArray(res?.summaries)) {
+            upsertSwarmSummaries(res.summaries);
+          }
+        })
+        .catch(() => {
+          /* ignore transient poll failures */
+        });
+    };
+
+    runProbe();
+    const timer = window.setInterval(runProbe, SUMMARY_POLL_MS);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [rpc, probeIdsKey]);
+
+  useEffect(() => {
+    let styleEl = document.getElementById(STYLE_ID) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = STYLE_ID;
+      styleEl.textContent = HEADER_HEX_CSS;
+      document.head.appendChild(styleEl);
+    }
+
+    const paint = () => {
+      const buttons = Array.from(document.querySelectorAll("button"));
+      for (const btn of buttons) {
+        const matched = btn.classList.contains(BTN_CLASS) || isSwarmHeaderButton(btn);
+        if (!matched) continue;
+        btn.classList.add(BTN_CLASS);
+        decorateSwarmHeaderButton(btn);
+
+        const pane = btn.closest("[data-split-pane-id]") as HTMLElement | null;
+        const tid =
+          (pane ? paneThreadsRef.current.get(pane.dataset.splitPaneId ?? "") : null) ??
+          focusedRef.current;
+        const summary = tid ? getSwarmSummary(tid) : undefined;
+        const isActive = Boolean(summary?.active);
+
+        btn.classList.toggle(ACTIVE_CLASS, isActive);
+        btn.classList.toggle(IDLE_CLASS, !isActive);
+      }
+    };
+
+    paintRef.current = paint;
+    const unsubStore = subscribeSwarmStore(paint);
+    const observer = new MutationObserver(paint);
+    observer.observe(document.body, { childList: true, subtree: true });
+    paint();
+
+    return () => {
+      unsubStore();
+      observer.disconnect();
+      paintRef.current = () => {};
+      document.querySelectorAll(`.${SVG_CLASS}`).forEach((el) => el.remove());
+      document.querySelectorAll(`.${BTN_CLASS}`).forEach((el) => {
+        el.classList.remove(BTN_CLASS, ACTIVE_CLASS, IDLE_CLASS);
+      });
+      document.querySelectorAll(`.${HIDDEN_CHILD_CLASS}`).forEach((el) => {
+        el.classList.remove(HIDDEN_CHILD_CLASS);
+      });
+      document.getElementById(STYLE_ID)?.remove();
+    };
+  }, []);
+
+  return null;
+}

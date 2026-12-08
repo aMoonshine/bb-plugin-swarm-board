@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-swarm-board",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "description": "Watch Antigravity /swarm agents collaborate in a live honeycomb hive with real-time task links, status badges, and a ticketized board.",
@@ -82,7 +82,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test tests/swarm-board.test.ts",
+    "test": "node --experimental-strip-types --test tests/swarm-board.test.ts tests/hive-skins.test.ts",
     "build": "bb plugin build"
   }
 }

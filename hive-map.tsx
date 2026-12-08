@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import {
@@ -28,6 +28,18 @@ import {
   type HiveCellTone,
   type PositionedBee,
 } from "./hive-layout.js";
+import { HiveSettingsPanel } from "./hive-settings-panel.js";
+import {
+  DEFAULT_HIVE_VISUAL_SETTINGS,
+  GOLDEN_HONEYCOMB_SKIN,
+  hiveVisualCssVars,
+  loadHiveVisualSettings,
+  resolveEffectiveHiveSkin,
+  saveHiveVisualSettings,
+  type HiveSkinActiveCells,
+  type HiveSurfacePattern,
+  type HiveVisualSettings,
+} from "./hive-skins.js";
 import type { SwarmBoardSnapshot, SwarmMember } from "./swarm-contract.js";
 
 export { formatBeeStatusText, resolveBeeState };
@@ -436,6 +448,379 @@ function formatHoneySummaryLine(honey: HiveCellHoney): string {
 
 const HONEY_RADIUS_FRACS = [0, 0.56, 0.63, 0.70, 0.77, 0.84, 0.90, 0.96] as const;
 
+function parseRgbColor(input: string): [number, number, number] | null {
+  const s = input.trim();
+  if (s.startsWith("#")) {
+    const hex = s.slice(1);
+    if (hex.length === 3 || hex.length === 4) {
+      const r = parseInt(hex[0]! + hex[0]!, 16);
+      const g = parseInt(hex[1]! + hex[1]!, 16);
+      const b = parseInt(hex[2]! + hex[2]!, 16);
+      return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? null : [r, g, b];
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? null : [r, g, b];
+    }
+    return null;
+  }
+  const m = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/i.exec(s);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function mixSvgColor(a: string, b: string, t: number): string {
+  const ca = parseRgbColor(a);
+  const cb = parseRgbColor(b);
+  if (!ca || !cb) return t < 0.5 ? a : b;
+  const clamped = Math.min(1, Math.max(0, t));
+  const r = Math.round(ca[0] + (cb[0] - ca[0]) * clamped);
+  const g = Math.round(ca[1] + (cb[1] - ca[1]) * clamped);
+  const bl = Math.round(ca[2] + (cb[2] - ca[2]) * clamped);
+  const hex = (n: number) => Math.min(255, Math.max(0, n)).toString(16).padStart(2, "0").toUpperCase();
+  return `#${hex(r)}${hex(g)}${hex(bl)}`;
+}
+
+function hashTextureSeed(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function makeSeededRand(seed: string): () => number {
+  let state = hashTextureSeed(seed) || 1337;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+function svgArcPath(cx: number, cy: number, r: number, startDeg: number, endDeg: number): string {
+  const s = polarPt(cx, cy, r, startDeg);
+  const e = polarPt(cx, cy, r, endDeg);
+  const span = ((endDeg - startDeg) % 360 + 360) % 360;
+  const largeArc = span > 180 ? 1 : 0;
+  return `M${s[0].toFixed(1)} ${s[1].toFixed(1)} A${r.toFixed(1)} ${r.toFixed(1)} 0 ${largeArc} 1 ${e[0].toFixed(1)} ${e[1].toFixed(1)}`;
+}
+
+/**
+ * Deterministic thematic surface pattern rendered cleanly inside empty hexes and active chambers.
+ * `"honeycomb"` renders nothing so the default Golden Honeycomb wax remains untouched.
+ */
+function HexSurfaceTexture({
+  pattern,
+  cx,
+  cy,
+  R,
+  seed,
+  strokeColor,
+  highlightColor,
+  mode,
+}: {
+  pattern: HiveSurfacePattern;
+  cx: number;
+  cy: number;
+  R: number;
+  seed: string;
+  strokeColor: string;
+  highlightColor: string;
+  mode: "ambient" | "chamber";
+}) {
+  if (pattern === "honeycomb" || R < 16) return null;
+  const rand = makeSeededRand(seed);
+  const isAmbient = mode === "ambient";
+
+  if (pattern === "lunar-craters") {
+    if (isAmbient) {
+      const a1 = rand() * 360;
+      const r1 = R * (0.19 + rand() * 0.08);
+      const d1 = R * (0.11 + rand() * 0.14);
+      const c1 = polarPt(cx, cy, d1, a1);
+
+      const a2 = a1 + 135 + rand() * 90;
+      const r2 = R * (0.1 + rand() * 0.055);
+      const d2 = Math.min(R * 0.56 - r2, R * (0.28 + rand() * 0.14));
+      const c2 = polarPt(cx, cy, Math.max(R * 0.14, d2), a2);
+
+      const micros = [0, 1, 2].map((idx) => {
+        const ma = a1 + 70 + idx * 108 + (rand() - 0.5) * 34;
+        const mr = Math.max(1.2, R * (0.042 + rand() * 0.025));
+        const md = Math.min(R * 0.66 - mr, R * (0.32 + rand() * 0.22));
+        const mp = polarPt(cx, cy, md, ma);
+        return { x: mp[0], y: mp[1], r: mr };
+      });
+
+      return (
+        <g className="pointer-events-none" aria-hidden="true">
+          {/* Primary lunar crater: shaded regolith depression + upper-left cast rim + sunlit lower-right crescent */}
+          <circle
+            cx={c1[0].toFixed(1)}
+            cy={c1[1].toFixed(1)}
+            r={(r1 * 1.16).toFixed(1)}
+            fill="none"
+            stroke={highlightColor}
+            strokeOpacity={0.11}
+            strokeWidth={0.85}
+          />
+          <circle
+            cx={c1[0].toFixed(1)}
+            cy={c1[1].toFixed(1)}
+            r={r1.toFixed(1)}
+            fill="#04070E"
+            fillOpacity={0.42}
+          />
+          <circle
+            cx={(c1[0] - r1 * 0.14).toFixed(1)}
+            cy={(c1[1] - r1 * 0.14).toFixed(1)}
+            r={(r1 * 0.72).toFixed(1)}
+            fill="#02040A"
+            fillOpacity={0.28}
+          />
+          <path
+            d={svgArcPath(c1[0], c1[1], r1, 185, 315)}
+            fill="none"
+            stroke="#02040A"
+            strokeOpacity={0.48}
+            strokeWidth={1.15}
+            strokeLinecap="round"
+          />
+          <path
+            d={svgArcPath(c1[0], c1[1], r1, 10, 138)}
+            fill="none"
+            stroke={highlightColor}
+            strokeOpacity={0.36}
+            strokeWidth={1.1}
+            strokeLinecap="round"
+          />
+
+          {/* Secondary crater */}
+          <circle
+            cx={c2[0].toFixed(1)}
+            cy={c2[1].toFixed(1)}
+            r={r2.toFixed(1)}
+            fill="#04070E"
+            fillOpacity={0.35}
+          />
+          <path
+            d={svgArcPath(c2[0], c2[1], r2, 188, 312)}
+            fill="none"
+            stroke="#02040A"
+            strokeOpacity={0.38}
+            strokeWidth={0.85}
+            strokeLinecap="round"
+          />
+          <path
+            d={svgArcPath(c2[0], c2[1], r2, 12, 136)}
+            fill="none"
+            stroke={highlightColor}
+            strokeOpacity={0.28}
+            strokeWidth={0.85}
+            strokeLinecap="round"
+          />
+
+          {/* Micro-craters */}
+          {micros.map((m, i) => (
+            <g key={`mc-${i}`}>
+              <circle
+                cx={m.x.toFixed(1)}
+                cy={m.y.toFixed(1)}
+                r={m.r.toFixed(1)}
+                fill="#03060C"
+                fillOpacity={0.36}
+              />
+              <path
+                d={svgArcPath(m.x, m.y, m.r, 15, 135)}
+                fill="none"
+                stroke={highlightColor}
+                strokeOpacity={0.24}
+                strokeWidth={0.65}
+                strokeLinecap="round"
+              />
+            </g>
+          ))}
+        </g>
+      );
+    }
+
+    // Active chamber lunar regolith: tasteful crater rings around the floor perimeter
+    const ca1 = rand() * 360;
+    const cr1 = R * (0.14 + rand() * 0.05);
+    const cd1 = R * 0.38;
+    const cp1 = polarPt(cx, cy, cd1, ca1);
+    const ca2 = ca1 + 150 + rand() * 60;
+    const cr2 = R * (0.08 + rand() * 0.04);
+    const cp2 = polarPt(cx, cy, R * 0.42, ca2);
+    const cp3 = polarPt(cx, cy, R * 0.24, ca1 + 255);
+
+    return (
+      <g className="pointer-events-none" aria-hidden="true">
+        <circle
+          cx={cp1[0].toFixed(1)}
+          cy={cp1[1].toFixed(1)}
+          r={cr1.toFixed(1)}
+          fill="#050914"
+          fillOpacity={0.2}
+          stroke={strokeColor}
+          strokeOpacity={0.14}
+          strokeWidth={0.7}
+        />
+        <path
+          d={svgArcPath(cp1[0], cp1[1], cr1, 14, 138)}
+          fill="none"
+          stroke={highlightColor}
+          strokeOpacity={0.24}
+          strokeWidth={0.95}
+          strokeLinecap="round"
+        />
+        <circle
+          cx={cp2[0].toFixed(1)}
+          cy={cp2[1].toFixed(1)}
+          r={cr2.toFixed(1)}
+          fill="#050914"
+          fillOpacity={0.17}
+        />
+        <path
+          d={svgArcPath(cp2[0], cp2[1], cr2, 16, 134)}
+          fill="none"
+          stroke={highlightColor}
+          strokeOpacity={0.2}
+          strokeWidth={0.75}
+          strokeLinecap="round"
+        />
+        <circle
+          cx={cp3[0].toFixed(1)}
+          cy={cp3[1].toFixed(1)}
+          r={(R * 0.055).toFixed(1)}
+          fill="#050914"
+          fillOpacity={0.2}
+        />
+        <path
+          d={svgArcPath(cp3[0], cp3[1], R * 0.055, 15, 135)}
+          fill="none"
+          stroke={highlightColor}
+          strokeOpacity={0.22}
+          strokeWidth={0.65}
+          strokeLinecap="round"
+        />
+      </g>
+    );
+  }
+
+  if (pattern === "circuit") {
+    const baseAngle = Math.floor(rand() * 6) * 60;
+    const pStartA = polarPt(cx, cy, R * 0.66, baseAngle + 180);
+    const pElbowA = polarPt(cx, cy, R * 0.24, baseAngle + 150);
+    const pEndA = polarPt(cx, cy, R * 0.44, baseAngle + 30);
+
+    const pStartB = polarPt(cx, cy, R * 0.62, baseAngle + 60);
+    const pElbowB = polarPt(cx, cy, R * 0.34, baseAngle + 95);
+    const pEndB = polarPt(cx, cy, R * 0.56, baseAngle + 280);
+
+    const viaR = Math.max(1.5, R * 0.042);
+    const lineOp = isAmbient ? 0.3 : 0.19;
+    const nodeOp = isAmbient ? 0.42 : 0.25;
+
+    return (
+      <g className="pointer-events-none" aria-hidden="true">
+        <path
+          d={`M${pStartA[0].toFixed(1)} ${pStartA[1].toFixed(1)} L${pElbowA[0].toFixed(1)} ${pElbowA[1].toFixed(1)} L${pEndA[0].toFixed(1)} ${pEndA[1].toFixed(1)}`}
+          fill="none"
+          stroke={strokeColor}
+          strokeOpacity={lineOp}
+          strokeWidth={isAmbient ? 0.95 : 0.85}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d={`M${pStartB[0].toFixed(1)} ${pStartB[1].toFixed(1)} L${pElbowB[0].toFixed(1)} ${pElbowB[1].toFixed(1)} L${pEndB[0].toFixed(1)} ${pEndB[1].toFixed(1)}`}
+          fill="none"
+          stroke={highlightColor}
+          strokeOpacity={lineOp * 0.78}
+          strokeWidth={0.8}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        {[pEndA, pElbowB, pEndB].map((pt, idx) => (
+          <g key={`via-${idx}`}>
+            <circle
+              cx={pt[0].toFixed(1)}
+              cy={pt[1].toFixed(1)}
+              r={viaR.toFixed(1)}
+              fill="#060914"
+              fillOpacity={0.75}
+              stroke={highlightColor}
+              strokeOpacity={nodeOp}
+              strokeWidth={0.85}
+            />
+            <circle
+              cx={pt[0].toFixed(1)}
+              cy={pt[1].toFixed(1)}
+              r={(viaR * 0.36).toFixed(1)}
+              fill={highlightColor}
+              fillOpacity={nodeOp * 0.85}
+            />
+          </g>
+        ))}
+      </g>
+    );
+  }
+
+  // "crystal": crisp diagonal crystalline facets & specular ridge lines
+  const tilt = (Math.floor(rand() * 3) - 1) * 28;
+  const fA0 = polarPt(cx, cy, R * 0.72, 215 + tilt);
+  const fA1 = polarPt(cx, cy, R * 0.68, 285 + tilt);
+  const fA2 = polarPt(cx, cy, R * 0.24, 15 + tilt);
+  const fA3 = polarPt(cx, cy, R * 0.42, 130 + tilt);
+
+  const fB0 = polarPt(cx, cy, R * 0.64, 345 + tilt);
+  const fB1 = polarPt(cx, cy, R * 0.7, 55 + tilt);
+  const fB2 = polarPt(cx, cy, R * 0.2, 115 + tilt);
+
+  const fillOpA = isAmbient ? 0.085 : 0.055;
+  const fillOpB = isAmbient ? 0.06 : 0.04;
+  const lineOp = isAmbient ? 0.28 : 0.17;
+
+  return (
+    <g className="pointer-events-none" aria-hidden="true">
+      <path
+        d={quadPath(fA0, fA1, fA2, fA3)}
+        fill={highlightColor}
+        fillOpacity={fillOpA}
+      />
+      <path
+        d={`M${fB0[0].toFixed(1)} ${fB0[1].toFixed(1)} L${fB1[0].toFixed(1)} ${fB1[1].toFixed(1)} L${fB2[0].toFixed(1)} ${fB2[1].toFixed(1)} Z`}
+        fill={strokeColor}
+        fillOpacity={fillOpB}
+      />
+      <line
+        x1={fA0[0].toFixed(1)}
+        y1={fA0[1].toFixed(1)}
+        x2={fA2[0].toFixed(1)}
+        y2={fA2[1].toFixed(1)}
+        stroke={highlightColor}
+        strokeOpacity={lineOp}
+        strokeWidth={0.8}
+        strokeLinecap="round"
+      />
+      <line
+        x1={fA1[0].toFixed(1)}
+        y1={fA1[1].toFixed(1)}
+        x2={fA3[0].toFixed(1)}
+        y2={fA3[1].toFixed(1)}
+        stroke={highlightColor}
+        strokeOpacity={lineOp * 0.68}
+        strokeWidth={0.7}
+        strokeLinecap="round"
+      />
+    </g>
+  );
+}
+
 /**
  * True Top-Down 3D Concave Hexagonal Well + Capillary Meniscus Honey Fill (level 0..7):
  * - Uses true concave (crater) optics for overhead top-left light: upper-left inner walls sit in
@@ -452,6 +837,7 @@ function HoneyChamberFill({
   R,
   honey,
   isQueen = false,
+  activeCells = GOLDEN_HONEYCOMB_SKIN.activeCells,
 }: {
   svgUid: string;
   cx: number;
@@ -459,6 +845,7 @@ function HoneyChamberFill({
   R: number;
   honey: HiveCellHoney;
   isQueen?: boolean;
+  activeCells?: HiveSkinActiveCells;
 }) {
   const innerR = Math.max(8, R - 2.6);
   const floorR = innerR * 0.56;
@@ -467,6 +854,12 @@ function HoneyChamberFill({
 
   const outerPts = hexVertices(cx, cy, innerR);
   const floorPts = hexVertices(cx, cy, floorR);
+  const honeyDark = activeCells.honeyDripStops[0];
+  const honeyDeep = mixSvgColor(activeCells.honeyCore, activeCells.honeyMid, 0.58);
+  const honeyWarm = activeCells.honeyDripStops[1];
+  const honeyBright = activeCells.honeyDripStops[2];
+  const honeyRim = activeCells.honeyFullEdge;
+  const honeySpec = activeCells.centerGlow;
 
   // True CONCAVE lighting for 6 descending inner walls (Preset P1 · lines75):
   // Upper-left inner walls (k=3,4) lie in cast shadow; lower-right inner walls (k=0,1) catch soft light.
@@ -487,12 +880,12 @@ function HoneyChamberFill({
 
   // Submerged slanted wall refraction tones inside the concave honey meniscus (P1 · honey103 · lines75)
   const submergedFacets: ReadonlyArray<{ fill: string; opacity: number }> = [
-    { fill: "#CC7416", opacity: lvl >= 6 ? 0.288 : 0.206 }, // k=0 lower-right (backlit amber slope)
-    { fill: "#9C4B0E", opacity: lvl >= 6 ? 0.227 : 0.155 }, // k=1 bottom (soft warm amber slope)
-    { fill: "#5C2708", opacity: 0.155 }, // k=2 lower-left
+    { fill: honeyWarm, opacity: lvl >= 6 ? 0.288 : 0.206 }, // k=0 lower-right (backlit slope)
+    { fill: honeyDeep, opacity: lvl >= 6 ? 0.227 : 0.155 }, // k=1 bottom (soft warm slope)
+    { fill: honeyDark, opacity: 0.155 }, // k=2 lower-left
     { fill: "#160802", opacity: 0.225 }, // k=3 upper-left (rim cast shadow into honey)
     { fill: "#1F0C03", opacity: 0.188 }, // k=4 top (rim cast shadow into honey)
-    { fill: "#5C2708", opacity: 0.134 }, // k=5 upper-right
+    { fill: honeyDark, opacity: 0.134 }, // k=5 upper-right
   ];
 
   // Capillary surface-tension climb pulls liquid noticeably further into the 6 inner hex corners
@@ -555,7 +948,7 @@ function HoneyChamberFill({
             d={hexPath(cx, cy, floorR, 0)}
             fill={`url(#${svgUid}-honey-glaze)`}
             fillOpacity={0.67}
-            stroke="#CC7416"
+            stroke={honeyWarm}
             strokeOpacity={0.49}
             strokeWidth={1.0}
             strokeLinejoin="round"
@@ -570,7 +963,7 @@ function HoneyChamberFill({
                   cx={bead[0].toFixed(1)}
                   cy={bead[1].toFixed(1)}
                   r={dropR.toFixed(1)}
-                  fill={lit ? "#CC7416" : "#9C4B0E"}
+                  fill={lit ? honeyWarm : honeyDeep}
                   fillOpacity={0.77}
                 />
                 {lit && (
@@ -578,7 +971,7 @@ function HoneyChamberFill({
                     cx={(bead[0] + dropR * 0.18).toFixed(1)}
                     cy={(bead[1] + dropR * 0.18).toFixed(1)}
                     r={(dropR * 0.42).toFixed(1)}
-                    fill="#F0A932"
+                    fill={honeyRim}
                     fillOpacity={0.68}
                   />
                 )}
@@ -622,7 +1015,8 @@ function HoneyChamberFill({
                 y1={fp[1].toFixed(1)}
                 x2={hp[0].toFixed(1)}
                 y2={hp[1].toFixed(1)}
-                stroke={lit ? "rgba(240, 169, 50, 0.2)" : "rgba(24, 10, 2, 0.32)"}
+                stroke={lit ? honeyRim : "#180A02"}
+                strokeOpacity={lit ? 0.2 : 0.32}
                 strokeWidth={0.8}
               />
             );
@@ -645,7 +1039,7 @@ function HoneyChamberFill({
               <path
                 key={`fillet-${k}`}
                 d={filletPath}
-                fill={lit ? "#E39524" : side ? "#CC7416" : "#9C4B0E"}
+                fill={lit ? honeyBright : side ? honeyWarm : honeyDeep}
                 fillOpacity={lit ? 0.58 : 0.45}
               />
             );
@@ -673,7 +1067,7 @@ function HoneyChamberFill({
                   <path
                     d={seg}
                     fill="none"
-                    stroke="#CC7416"
+                    stroke={honeyWarm}
                     strokeOpacity={lvl >= 6 ? 0.34 : 0.22}
                     strokeWidth={lvl >= 5 ? 2.4 : 1.8}
                     strokeLinecap="round"
@@ -682,7 +1076,7 @@ function HoneyChamberFill({
                 <path
                   d={seg}
                   fill="none"
-                  stroke={isLit ? "#F0A932" : isShadow ? "#9C4B0E" : "#CC7416"}
+                  stroke={isLit ? honeyRim : isShadow ? honeyDeep : honeyWarm}
                   strokeOpacity={isLit ? 0.74 : 0.49}
                   strokeWidth={isLit ? 1.35 : 0.95}
                   strokeLinecap="round"
@@ -691,7 +1085,7 @@ function HoneyChamberFill({
                   <path
                     d={seg}
                     fill="none"
-                    stroke="#FDE68A"
+                    stroke={honeySpec}
                     strokeOpacity={lvl >= 7 ? 0.4 : 0.24}
                     strokeWidth={0.7}
                     strokeLinecap="round"
@@ -772,13 +1166,18 @@ function HoneyOverflowDrips({
   cx,
   cy,
   R,
+  activeCells = GOLDEN_HONEYCOMB_SKIN.activeCells,
 }: {
   svgUid: string;
   cx: number;
   cy: number;
   R: number;
+  activeCells?: HiveSkinActiveCells;
 }) {
   if (R < 54) return null;
+  const dripStroke = activeCells.honeyDripStops[0];
+  const dripRimStroke = activeCells.honeyCore;
+  const dripSheen = activeCells.centerGlow;
   const u = Math.min(1.22, Math.max(0.62, R / 96));
   const verts = hexVertices(cx, cy, R);
   const v0 = verts[0]!; // 0° right
@@ -828,7 +1227,7 @@ function HoneyOverflowDrips({
       <path
         d={overflowRim}
         fill="none"
-        stroke="#92400E"
+        stroke={dripRimStroke}
         strokeOpacity={0.72}
         strokeWidth={(3.6 * u).toFixed(1)}
         strokeLinecap="round"
@@ -845,7 +1244,7 @@ function HoneyOverflowDrips({
       <path
         d={bottomSheen}
         fill="none"
-        stroke="#FDE68A"
+        stroke={dripSheen}
         strokeOpacity={0.5}
         strokeWidth={(0.8 * u).toFixed(1)}
         strokeLinecap="round"
@@ -860,7 +1259,7 @@ function HoneyOverflowDrips({
             rx={(1.5 * u).toFixed(1)}
             ry={(2.1 * u).toFixed(1)}
             fill={`url(#${svgUid}-drip-gold)`}
-            stroke="#78350F"
+            stroke={dripStroke}
             strokeOpacity={0.62}
             strokeWidth={0.6}
           />
@@ -868,7 +1267,7 @@ function HoneyOverflowDrips({
             cx={(pt[0] - 0.45 * u).toFixed(1)}
             cy={(pt[1] + 0.65 * u).toFixed(1)}
             r={(0.5 * u).toFixed(1)}
-            fill="#FDE68A"
+            fill={dripSheen}
             fillOpacity={0.72}
           />
         </g>
@@ -880,7 +1279,7 @@ function HoneyOverflowDrips({
           <path
             d={d.body}
             fill={`url(#${svgUid}-drip-gold)`}
-            stroke="#78350F"
+            stroke={dripStroke}
             strokeOpacity={0.65}
             strokeWidth={0.7}
             strokeLinejoin="round"
@@ -888,7 +1287,7 @@ function HoneyOverflowDrips({
           <path
             d={d.neckLine}
             fill="none"
-            stroke="#FDE68A"
+            stroke={dripSheen}
             strokeOpacity={0.42}
             strokeWidth={(0.6 * u).toFixed(1)}
             strokeLinecap="round"
@@ -898,7 +1297,7 @@ function HoneyOverflowDrips({
             cy={d.glintY.toFixed(1)}
             rx={d.glintRx.toFixed(1)}
             ry={d.glintRy.toFixed(1)}
-            fill="#FEF3C7"
+            fill={dripSheen}
             fillOpacity={0.7}
           />
         </g>
@@ -1000,6 +1399,47 @@ export function HexHiveMap({
   const [zoomScale, setZoomScale] = useState(1);
   const [calmMode, setCalmMode] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
+  const [visualSettings, setVisualSettings] = useState<HiveVisualSettings>(() =>
+    loadHiveVisualSettings(),
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const handleVisualSettingsChange = (next: HiveVisualSettings) => {
+    setVisualSettings(next);
+    saveHiveVisualSettings(next);
+  };
+
+  const handleResetVisualSettings = () => {
+    const reset: HiveVisualSettings = {
+      ...DEFAULT_HIVE_VISUAL_SETTINGS,
+      customSkins: visualSettings.customSkins,
+    };
+    setVisualSettings(reset);
+    saveHiveVisualSettings(reset);
+  };
+
+  const effectiveSkin = useMemo(
+    () => resolveEffectiveHiveSkin(visualSettings),
+    [visualSettings],
+  );
+  const visualCssVars = useMemo(
+    () => hiveVisualCssVars(visualSettings, effectiveSkin),
+    [visualSettings, effectiveSkin],
+  );
+  const hasCustomAppearance =
+    visualSettings.skinId !== DEFAULT_HIVE_VISUAL_SETTINGS.skinId ||
+    visualSettings.backgroundHueShift !== 0 ||
+    visualSettings.emptyCellTint !== null ||
+    visualSettings.emptyCellBrightness !== 1 ||
+    visualSettings.activeCellTint !== null ||
+    visualSettings.activeCellBrightness !== 1 ||
+    visualSettings.beeBrightness !== 1 ||
+    visualSettings.beeSaturation !== 1 ||
+    visualSettings.animationIntensity !== 1 ||
+    visualSettings.particleIntensity !== 1;
+  const animationsDisabled = calmMode || visualSettings.animationIntensity <= 0;
+  const animSpeedFactor = Math.max(0.1, visualSettings.animationIntensity);
+  const showParticles = !calmMode && visualSettings.particleIntensity > 0;
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -1197,7 +1637,14 @@ export function HexHiveMap({
   const zoomPct = Math.round(zoomScale * 100);
 
   return (
-    <section className={`swarm-hive-root min-w-0 w-full space-y-2 ${calmMode ? "swarm-hive-calm" : ""}`}>
+    <section
+      className={`swarm-hive-root min-w-0 w-full space-y-2 ${calmMode ? "swarm-hive-calm" : ""}`}
+      style={visualCssVars as CSSProperties}
+      data-hive-pattern={effectiveSkin.surfacePattern}
+      data-particle-style={effectiveSkin.particles.style}
+      data-anim-off={visualSettings.animationIntensity <= 0 ? "true" : undefined}
+      data-particles-off={visualSettings.particleIntensity <= 0 ? "true" : undefined}
+    >
       {/* Top Hive Control & Telemetry Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-2">
@@ -1211,7 +1658,9 @@ export function HexHiveMap({
                     : "bg-amber-400"
               }`}
             />
-            <span>Golden Hive</span>
+            <span>
+              {effectiveSkin.id === GOLDEN_HONEYCOMB_SKIN.id ? "Golden Hive" : effectiveSkin.name}
+            </span>
           </span>
           <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
             {stats.working > 0 && (
@@ -1276,6 +1725,38 @@ export function HexHiveMap({
           )}
           <button
             type="button"
+            onClick={() => setSettingsOpen((o) => !o)}
+            aria-expanded={settingsOpen}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] transition-colors ${
+              settingsOpen
+                ? "border-amber-400/75 bg-amber-500/22 text-amber-100"
+                : hasCustomAppearance
+                  ? "border-amber-500/45 bg-amber-500/14 text-amber-200 hover:bg-amber-500/22"
+                  : "border-border bg-card text-muted-foreground hover:border-amber-500/35 hover:bg-accent hover:text-foreground"
+            }`}
+            title="Customize hive skin, colors, bees & animation"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              width="11"
+              height="11"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <line x1="2.5" y1="4.5" x2="13.5" y2="4.5" />
+              <circle cx="5.5" cy="4.5" r="1.5" fill="currentColor" stroke="none" />
+              <line x1="2.5" y1="8" x2="13.5" y2="8" />
+              <circle cx="10.5" cy="8" r="1.5" fill="currentColor" stroke="none" />
+              <line x1="2.5" y1="11.5" x2="13.5" y2="11.5" />
+              <circle cx="7" cy="11.5" r="1.5" fill="currentColor" stroke="none" />
+            </svg>
+            <span>Style</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setCalmMode((c) => !c)}
             className={`rounded border px-2 py-0.5 text-[10px] transition-colors ${
               calmMode
@@ -1316,6 +1797,15 @@ export function HexHiveMap({
         </div>
       </div>
 
+      {/* Collapsible Live Appearance & Skin Studio */}
+      <HiveSettingsPanel
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        settings={visualSettings}
+        onChange={handleVisualSettingsChange}
+        onReset={handleResetVisualSettings}
+      />
+
       {/* Golden Honeycomb Cavern Viewport */}
       <div
         ref={viewportRef}
@@ -1334,32 +1824,32 @@ export function HexHiveMap({
           <div
             className="pointer-events-none absolute inset-x-0 top-0 z-10 h-3"
             style={{
-              background:
-                "linear-gradient(180deg, rgba(251, 191, 36, 0.08) 0%, rgba(217, 119, 6, 0.025) 55%, transparent 100%)",
+              background: `linear-gradient(180deg, color-mix(in srgb, ${effectiveSkin.activeCells.spillGlow} 9%, transparent) 0%, color-mix(in srgb, ${effectiveSkin.activeCells.honeyMid} 3%, transparent) 55%, transparent 100%)`,
             }}
             aria-hidden="true"
           />
 
-          {/* Atmospheric Floating Golden Pollen Motes */}
-          <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden" aria-hidden="true">
-            {POLLEN_SPECS.map((p, i) => (
-              <span
-                key={i}
-                className="hive-pollen"
-                style={{
-                  left: p.left,
-                  top: p.top,
-                  width: `${p.size}px`,
-                  height: `${p.size}px`,
-                  ["--p-dur" as string]: p.dur,
-                  ["--p-del" as string]: p.del,
-                  ["--p-dx" as string]: p.dx,
-                  ["--p-dy" as string]: p.dy,
-                  ["--p-op" as string]: p.op,
-                }}
-              />
-            ))}
-          </div>
+          {/* Atmospheric Floating Particle Motes */}
+          {showParticles && (
+            <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden" aria-hidden="true">
+              {POLLEN_SPECS.map((p, i) => (
+                <span
+                  key={i}
+                  className="hive-pollen"
+                  style={{
+                    left: p.left,
+                    top: p.top,
+                    ["--p-sz" as string]: `${p.size}px`,
+                    ["--p-dur" as string]: p.dur,
+                    ["--p-del" as string]: p.del,
+                    ["--p-dx" as string]: p.dx,
+                    ["--p-dy" as string]: p.dy,
+                    ["--p-op" as string]: p.op,
+                  }}
+                />
+              ))}
+            </div>
+          )}
 
           {/* Honeycomb SVG Layer */}
           <svg
@@ -1369,66 +1859,147 @@ export function HexHiveMap({
             aria-label="Swarm golden honeycomb hive map"
           >
             <defs>
-              {/* Balanced Warm Amber concave chamber fills (lifted warm centers for crisp bees) */}
+              {/* Active chamber fills wired to effectiveSkin.activeCells */}
               <radialGradient id={`${svgUid}-queen`} cx="50%" cy="50%" r="68%">
-                <stop offset="0%" stopColor="#3D2910" />
-                <stop offset="62%" stopColor="#4B3314" />
-                <stop offset="100%" stopColor="#5E401A" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.queen[0]} />
+                <stop
+                  offset="62%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.activeCells.queen[0],
+                    effectiveSkin.activeCells.queen[1],
+                    0.46,
+                  )}
+                />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.queen[1]} />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-cell-busy`} cx="50%" cy="50%" r="68%">
-                <stop offset="0%" stopColor="#362611" />
-                <stop offset="62%" stopColor="#433016" />
-                <stop offset="100%" stopColor="#543C1C" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.busy[0]} />
+                <stop
+                  offset="62%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.activeCells.busy[0],
+                    effectiveSkin.activeCells.busy[1],
+                    0.46,
+                  )}
+                />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.busy[1]} />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-cell-warn`} cx="50%" cy="50%" r="68%">
-                <stop offset="0%" stopColor="#342412" />
-                <stop offset="62%" stopColor="#412D16" />
-                <stop offset="100%" stopColor="#50381C" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.warn[0]} />
+                <stop
+                  offset="62%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.activeCells.warn[0],
+                    effectiveSkin.activeCells.warn[1],
+                    0.46,
+                  )}
+                />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.warn[1]} />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-cell-done`} cx="50%" cy="50%" r="68%">
-                <stop offset="0%" stopColor="#1E3828" />
-                <stop offset="62%" stopColor="#264532" />
-                <stop offset="100%" stopColor="#2F553E" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.done[0]} />
+                <stop
+                  offset="62%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.activeCells.done[0],
+                    effectiveSkin.activeCells.done[1],
+                    0.46,
+                  )}
+                />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.done[1]} />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-cell-bad`} cx="50%" cy="50%" r="68%">
-                <stop offset="0%" stopColor="#351818" />
-                <stop offset="62%" stopColor="#431F1F" />
-                <stop offset="100%" stopColor="#542626" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.bad[0]} />
+                <stop
+                  offset="62%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.activeCells.bad[0],
+                    effectiveSkin.activeCells.bad[1],
+                    0.46,
+                  )}
+                />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.bad[1]} />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-cell-idle`} cx="50%" cy="50%" r="68%">
-                <stop offset="0%" stopColor="#2E2419" />
-                <stop offset="64%" stopColor="#382C1E" />
-                <stop offset="100%" stopColor="#453626" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.idle[0]} />
+                <stop
+                  offset="64%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.activeCells.idle[0],
+                    effectiveSkin.activeCells.idle[1],
+                    0.46,
+                  )}
+                />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.idle[1]} />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-cell-sel`} cx="50%" cy="50%" r="68%">
-                <stop offset="0%" stopColor="#422E14" />
-                <stop offset="62%" stopColor="#523919" />
-                <stop offset="100%" stopColor="#664720" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.sel[0]} />
+                <stop
+                  offset="62%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.activeCells.sel[0],
+                    effectiveSkin.activeCells.sel[1],
+                    0.46,
+                  )}
+                />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.sel[1]} />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-cell-center-glow`} cx="50%" cy="54%" r="54%">
-                <stop offset="0%" stopColor="#FEF08A" stopOpacity="0.24" />
-                <stop offset="52%" stopColor="#F5B83D" stopOpacity="0.11" />
-                <stop offset="100%" stopColor="#F5B83D" stopOpacity="0" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.centerGlow} stopOpacity="0.24" />
+                <stop offset="52%" stopColor={effectiveSkin.emptyCells.litTint} stopOpacity="0.11" />
+                <stop offset="100%" stopColor={effectiveSkin.emptyCells.litTint} stopOpacity="0" />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-ambient-wax`} cx="50%" cy="50%" r="64%">
-                <stop offset="0%" stopColor="#171008" stopOpacity="0.62" />
-                <stop offset="60%" stopColor="#24190C" stopOpacity="0.52" />
-                <stop offset="100%" stopColor="#312211" stopOpacity="0.42" />
+                <stop offset="0%" stopColor={effectiveSkin.emptyCells.fillInner} stopOpacity="0.62" />
+                <stop
+                  offset="60%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.emptyCells.fillInner,
+                    effectiveSkin.emptyCells.fillOuter,
+                    0.5,
+                  )}
+                  stopOpacity="0.52"
+                />
+                <stop offset="100%" stopColor={effectiveSkin.emptyCells.fillOuter} stopOpacity="0.42" />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-ambient-lit`} cx="50%" cy="50%" r="66%">
-                <stop offset="0%" stopColor="#4A2B0A" stopOpacity="0.10" />
-                <stop offset="52%" stopColor="#B46914" stopOpacity="0.24" />
-                <stop offset="86%" stopColor="#E59A28" stopOpacity="0.36" />
-                <stop offset="100%" stopColor="#F5B83D" stopOpacity="0.44" />
+                <stop
+                  offset="0%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.emptyCells.fillOuter,
+                    effectiveSkin.emptyCells.litTint,
+                    0.18,
+                  )}
+                  stopOpacity="0.10"
+                />
+                <stop
+                  offset="52%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.emptyCells.fillOuter,
+                    effectiveSkin.emptyCells.litTint,
+                    0.66,
+                  )}
+                  stopOpacity="0.24"
+                />
+                <stop
+                  offset="86%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.emptyCells.fillOuter,
+                    effectiveSkin.emptyCells.litTint,
+                    0.9,
+                  )}
+                  stopOpacity="0.36"
+                />
+                <stop offset="100%" stopColor={effectiveSkin.emptyCells.litTint} stopOpacity="0.44" />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-wax-depth`} cx="50%" cy="50%" r="58%">
@@ -1437,27 +2008,59 @@ export function HexHiveMap({
                 <stop offset="100%" stopColor="#0C0905" stopOpacity="0" />
               </radialGradient>
 
-              {/* Warm translucent amber honey gradients (lifted translucent center -> capillary climb along walls) */}
+              {/* Translucent chamber liquid fill gradients wired to effectiveSkin.activeCells */}
               <radialGradient id={`${svgUid}-honey-glaze`} cx="50%" cy="50%" r="60%">
-                <stop offset="0%" stopColor="#6B340A" stopOpacity="0.34" />
-                <stop offset="62%" stopColor="#B25A12" stopOpacity="0.54" />
-                <stop offset="100%" stopColor="#D9821E" stopOpacity="0.72" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.honeyCore} stopOpacity="0.34" />
+                <stop offset="62%" stopColor={effectiveSkin.activeCells.honeyMid} stopOpacity="0.54" />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.honeyEdge} stopOpacity="0.72" />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-honey-well`} cx="50%" cy="50%" r="58%">
-                <stop offset="0%" stopColor="#6B340A" stopOpacity="0.32" />
-                <stop offset="44%" stopColor="#92480E" stopOpacity="0.46" />
-                <stop offset="70%" stopColor="#BC6514" stopOpacity="0.62" />
-                <stop offset="89%" stopColor="#D9821E" stopOpacity="0.76" />
-                <stop offset="100%" stopColor="#EBA22E" stopOpacity="0.84" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.honeyCore} stopOpacity="0.32" />
+                <stop
+                  offset="44%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.activeCells.honeyCore,
+                    effectiveSkin.activeCells.honeyMid,
+                    0.5,
+                  )}
+                  stopOpacity="0.46"
+                />
+                <stop offset="70%" stopColor={effectiveSkin.activeCells.honeyMid} stopOpacity="0.62" />
+                <stop
+                  offset="89%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.activeCells.honeyMid,
+                    effectiveSkin.activeCells.honeyEdge,
+                    0.6,
+                  )}
+                  stopOpacity="0.76"
+                />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.honeyEdge} stopOpacity="0.84" />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-honey-well-full`} cx="50%" cy="50%" r="58%">
-                <stop offset="0%" stopColor="#73380A" stopOpacity="0.36" />
-                <stop offset="42%" stopColor="#9A4D10" stopOpacity="0.50" />
-                <stop offset="68%" stopColor="#C46B16" stopOpacity="0.66" />
-                <stop offset="88%" stopColor="#DF8820" stopOpacity="0.80" />
-                <stop offset="100%" stopColor="#F0AA32" stopOpacity="0.88" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.honeyFullCore} stopOpacity="0.36" />
+                <stop
+                  offset="42%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.activeCells.honeyFullCore,
+                    effectiveSkin.activeCells.honeyFullMid,
+                    0.5,
+                  )}
+                  stopOpacity="0.50"
+                />
+                <stop offset="68%" stopColor={effectiveSkin.activeCells.honeyFullMid} stopOpacity="0.66" />
+                <stop
+                  offset="88%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.activeCells.honeyFullMid,
+                    effectiveSkin.activeCells.honeyFullEdge,
+                    0.6,
+                  )}
+                  stopOpacity="0.80"
+                />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.honeyFullEdge} stopOpacity="0.88" />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-honey-concave-dip`} cx="50%" cy="50%" r="56%">
@@ -1467,11 +2070,19 @@ export function HexHiveMap({
               </radialGradient>
 
               <radialGradient id={`${svgUid}-spill-warm`} cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="#FCD34D" stopOpacity="0.48" />
-                <stop offset="28%" stopColor="#F5B83D" stopOpacity="0.30" />
-                <stop offset="56%" stopColor="#D97706" stopOpacity="0.14" />
-                <stop offset="80%" stopColor="#92400E" stopOpacity="0.045" />
-                <stop offset="100%" stopColor="#92400E" stopOpacity="0" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.spillGlow} stopOpacity="0.48" />
+                <stop
+                  offset="28%"
+                  stopColor={mixSvgColor(
+                    effectiveSkin.activeCells.spillGlow,
+                    effectiveSkin.activeCells.honeyEdge,
+                    0.4,
+                  )}
+                  stopOpacity="0.30"
+                />
+                <stop offset="56%" stopColor={effectiveSkin.activeCells.honeyMid} stopOpacity="0.14" />
+                <stop offset="80%" stopColor={effectiveSkin.activeCells.honeyCore} stopOpacity="0.045" />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.honeyCore} stopOpacity="0" />
               </radialGradient>
 
               <linearGradient id={`${svgUid}-title-scrim`} x1="0%" y1="0%" x2="0%" y2="100%">
@@ -1487,9 +2098,9 @@ export function HexHiveMap({
               </linearGradient>
 
               <linearGradient id={`${svgUid}-drip-gold`} x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stopColor="#5C2708" stopOpacity="0.94" />
-                <stop offset="45%" stopColor="#CC7416" stopOpacity="0.96" />
-                <stop offset="100%" stopColor="#E39524" stopOpacity="0.98" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.honeyDripStops[0]} stopOpacity="0.94" />
+                <stop offset="45%" stopColor={effectiveSkin.activeCells.honeyDripStops[1]} stopOpacity="0.96" />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.honeyDripStops[2]} stopOpacity="0.98" />
               </linearGradient>
 
               <filter id={`${svgUid}-glow`} x="-25%" y="-25%" width="150%" height="150%">
@@ -1558,7 +2169,7 @@ export function HexHiveMap({
                     <path
                       d={hexPath(ah.cx, ah.cy, R, 0)}
                       fill={`url(#${svgUid}-ambient-wax)`}
-                      stroke="#B88234"
+                      stroke={effectiveSkin.emptyCells.stroke}
                       strokeOpacity={rimOpacity}
                       strokeWidth={1.0}
                     />
@@ -1573,7 +2184,7 @@ export function HexHiveMap({
                     <path d={shadowWalls} fill="#050402" fillOpacity={0.21} />
                     <path
                       d={litWalls}
-                      fill="#B88E4A"
+                      fill={effectiveSkin.emptyCells.stroke}
                       fillOpacity={Number((0.038 + ah.litGlow * 0.048).toFixed(3))}
                     />
                     <path
@@ -1585,14 +2196,26 @@ export function HexHiveMap({
                     <path
                       d={litRidges}
                       fill="none"
-                      stroke="rgba(220, 180, 112, 0.085)"
+                      stroke={effectiveSkin.emptyCells.bevelHighlight}
+                      strokeOpacity={0.085}
                       strokeWidth={0.75}
                     />
-                    {/* Smooth sunlit top-left wax bevel highlight scaling with neighbor warmth */}
+                    {/* Thematic surface texture (lunar craters, circuit traces, crystal facets) inside empty hex */}
+                    <HexSurfaceTexture
+                      pattern={effectiveSkin.surfacePattern}
+                      cx={ah.cx}
+                      cy={ah.cy}
+                      R={R}
+                      seed={`amb:${ah.key}`}
+                      strokeColor={effectiveSkin.emptyCells.stroke}
+                      highlightColor={effectiveSkin.emptyCells.bevelHighlight}
+                      mode="ambient"
+                    />
+                    {/* Smooth sunlit top-left bevel highlight scaling with neighbor warmth */}
                     <path
                       d={hexTopHighlightPath(ah.cx, ah.cy, R - 1.7)}
                       fill="none"
-                      stroke="#FDE68A"
+                      stroke={effectiveSkin.emptyCells.bevelHighlight}
                       strokeOpacity={Number((0.08 + ah.litGlow * 0.16).toFixed(3))}
                       strokeWidth={0.95}
                       strokeLinecap="round"
@@ -1659,8 +2282,10 @@ export function HexHiveMap({
               {hiveActive && (
                 <path
                   d={hexPath(ox, oy, R + 7, 0)}
-                  fill="rgba(251, 191, 36, 0.14)"
-                  stroke="rgba(251, 191, 36, 0.35)"
+                  fill={effectiveSkin.activeCells.spillGlow}
+                  fillOpacity={0.14}
+                  stroke={effectiveSkin.activeCells.spillGlow}
+                  strokeOpacity={0.35}
                   strokeWidth={1.5}
                   className="hive-queen-halo"
                   filter={`url(#${svgUid}-glow)`}
@@ -1679,6 +2304,16 @@ export function HexHiveMap({
                 strokeWidth={selectedAgent === coordinator?.name ? 2.4 : 1.8}
               />
               <g clipPath={`url(#${svgUid}-queen-honey-clip)`}>
+                <HexSurfaceTexture
+                  pattern={effectiveSkin.surfacePattern}
+                  cx={ox}
+                  cy={oy}
+                  R={R}
+                  seed="queen-chamber"
+                  strokeColor={effectiveSkin.emptyCells.stroke}
+                  highlightColor={effectiveSkin.emptyCells.bevelHighlight}
+                  mode="chamber"
+                />
                 <HoneyChamberFill
                   svgUid={svgUid}
                   cx={ox}
@@ -1686,6 +2321,7 @@ export function HexHiveMap({
                   R={R}
                   honey={layout.queenHoney}
                   isQueen
+                  activeCells={effectiveSkin.activeCells}
                 />
                 <path
                   d={hexPath(ox, oy, R * 0.82, 0)}
@@ -1720,7 +2356,13 @@ export function HexHiveMap({
                 />
               )}
               {layout.queenHoney.level >= 7 && R >= 54 && (
-                <HoneyOverflowDrips svgUid={svgUid} cx={ox} cy={oy} R={R} />
+                <HoneyOverflowDrips
+                  svgUid={svgUid}
+                  cx={ox}
+                  cy={oy}
+                  R={R}
+                  activeCells={effectiveSkin.activeCells}
+                />
               )}
               {mode !== "tiny" && (
                 <>
@@ -1890,12 +2532,23 @@ export function HexHiveMap({
                   />
                   {/* Top-Down 3D Depth-Well Cavity & 8-stage Concentric Liquid Honey Fill */}
                   <g clipPath={`url(#${svgUid}-honey-clip-${idx})`}>
+                    <HexSurfaceTexture
+                      pattern={effectiveSkin.surfacePattern}
+                      cx={cx}
+                      cy={cy}
+                      R={R}
+                      seed={`cell:${cell.id}`}
+                      strokeColor={effectiveSkin.emptyCells.stroke}
+                      highlightColor={effectiveSkin.emptyCells.bevelHighlight}
+                      mode="chamber"
+                    />
                     <HoneyChamberFill
                       svgUid={svgUid}
                       cx={cx}
                       cy={cy}
                       R={R}
                       honey={cell.honey}
+                      activeCells={effectiveSkin.activeCells}
                     />
                     <path
                       d={hexPath(cx, cy, R * 0.82, 0)}
@@ -1945,7 +2598,13 @@ export function HexHiveMap({
                   )}
                   {/* Gravity honey overflow lip & viscous teardrops on brimming (Lvl 7) cells */}
                   {cell.honey.level >= 7 && R >= 54 && (
-                    <HoneyOverflowDrips svgUid={svgUid} cx={cx} cy={cy} R={R} />
+                    <HoneyOverflowDrips
+                      svgUid={svgUid}
+                      cx={cx}
+                      cy={cy}
+                      R={R}
+                      activeCells={effectiveSkin.activeCells}
+                    />
                   )}
                   {/* Synchronized semantic halo across hovered or selected chamber / glued group */}
                   {(isSelected || isGroupHovered) && (
@@ -1963,7 +2622,7 @@ export function HexHiveMap({
                   {/* Clipped Title, Progress Pill & Living Multi-Bee Swarming Vortex */}
                   <g clipPath={`url(#${svgUid}-clip-${idx})`} className="pointer-events-none">
                     {/* Living buzzing ring & orbiting mini-bees ONLY when working/thinking bees are active here */}
-                    {!calmMode && cell.bees.length >= 2 && R >= 46 && (() => {
+                    {!animationsDisabled && cell.bees.length >= 2 && R >= 46 && (() => {
                       const activeBees = cell.bees.filter((b) => {
                         const s = resolveBeeState(b);
                         return s === "working" || s === "thinking";
@@ -1992,17 +2651,17 @@ export function HexHiveMap({
                           {showMiniSwarm && (
                             <>
                               {[
-                                { dur: "4.6s", begin: "0s", col: "#FDE047" },
-                                { dur: "5.4s", begin: "-1.8s", col: "#F59E0B" },
-                                { dur: "6.1s", begin: "-3.5s", col: "#FEF08A" },
+                                { dur: 4.6, begin: 0, col: "#FDE047" },
+                                { dur: 5.4, begin: -1.8, col: "#F59E0B" },
+                                { dur: 6.1, begin: -3.5, col: "#FEF08A" },
                               ].map((orb, oIdx) => (
                                 <g key={oIdx}>
                                   <ellipse cx="0" cy="0" rx="2.6" ry="1.6" fill={orb.col} />
                                   <rect x="-0.5" y="-1.5" width="1.1" height="3" fill="#291706" />
                                   <circle cx="0" cy="-2" r="1.1" fill="#FFFFFF" fillOpacity="0.82" />
                                   <animateMotion
-                                    dur={orb.dur}
-                                    begin={orb.begin}
+                                    dur={`${(orb.dur / animSpeedFactor).toFixed(2)}s`}
+                                    begin={`${(orb.begin / animSpeedFactor).toFixed(2)}s`}
                                     repeatCount="indefinite"
                                     rotate="auto"
                                     path={fig8}
@@ -2133,8 +2792,9 @@ export function HexHiveMap({
                 }
 
                 const isPrimary = lnk.recency === 0;
-                const showPacket = !calmMode;
-                const durSec = lnk.intent === "handoff" ? 2.0 : isPrimary ? 2.2 : 2.8 + lnk.recency * 0.3;
+                const showPacket = !animationsDisabled;
+                const baseDurSec = lnk.intent === "handoff" ? 2.0 : isPrimary ? 2.2 : 2.8 + lnk.recency * 0.3;
+                const durSec = baseDurSec / animSpeedFactor;
                 const badgeLabel = linkBadgeLabel(lnk.intent, lnk.label);
                 const badgeW = Math.max(46, badgeLabel.length * 5.6 + 12);
 

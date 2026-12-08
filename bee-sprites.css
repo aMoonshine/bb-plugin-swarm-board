@@ -56,6 +56,7 @@
   position: absolute;
   inset: 0;
   display: block;
+  filter: var(--hive-bee-filter, none);
 }
 
 .swarm-hive-root .beewrap canvas {
@@ -77,7 +78,8 @@
   border-radius: 999px;
   background: radial-gradient(circle, rgba(253, 224, 71, 0.54) 0%, rgba(245, 158, 11, 0.22) 52%, transparent 76%);
   pointer-events: none;
-  animation: swarm-aura-breathe 1.5s ease-in-out var(--bee-delay) infinite;
+  animation: swarm-aura-breathe calc(1.5s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out var(--bee-delay) infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .beebox.bee-queen .bee-aura {
@@ -88,7 +90,7 @@
     rgba(245, 158, 11, 0.28) 50%,
     transparent 78%
   );
-  animation-duration: 1.9s;
+  animation-duration: calc(1.9s / max(0.05, var(--hive-anim-speed, 1)));
 }
 
 .swarm-hive-root .bee-think-aura {
@@ -103,7 +105,8 @@
     transparent 80%
   );
   pointer-events: none;
-  animation: swarm-think-aura-breathe 2.8s ease-in-out var(--bee-delay) infinite;
+  animation: swarm-think-aura-breathe calc(2.8s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out var(--bee-delay) infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .beebox.bee-queen .bee-think-aura {
@@ -114,7 +117,7 @@
     rgba(192, 132, 252, 0.24) 48%,
     transparent 78%
   );
-  animation-duration: 3.4s;
+  animation-duration: calc(3.4s / max(0.05, var(--hive-anim-speed, 1)));
 }
 
 .swarm-hive-root .bee-error-aura {
@@ -123,7 +126,8 @@
   border-radius: 999px;
   background: radial-gradient(circle, rgba(239, 68, 68, 0.56) 0%, rgba(239, 68, 68, 0.16) 55%, transparent 76%);
   pointer-events: none;
-  animation: swarm-aura-breathe 1.05s ease-in-out infinite;
+  animation: swarm-aura-breathe calc(1.05s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .beebox.bee-queen .bee-error-aura {
@@ -135,7 +139,7 @@
   position: absolute;
   inset: 0;
   --spark-scale: 1;
-  --spark-power: 1;
+  --spark-power: calc(1 * var(--hive-spark-boost, 1));
   pointer-events: none;
   z-index: 2;
 }
@@ -146,14 +150,15 @@
   width: 3.5px;
   height: 3.5px;
   border-radius: 1px;
-  background: #fef08a;
+  background: var(--hive-spark-color-1, #fef08a);
   box-shadow:
-    0 0 7px rgba(251, 191, 36, 0.96),
-    0 0 13px rgba(254, 240, 138, 0.56);
+    0 0 7px color-mix(in srgb, var(--hive-spark-color-3, #fbbf24) 96%, transparent),
+    0 0 13px color-mix(in srgb, var(--hive-spark-color-1, #fef08a) 56%, transparent);
   opacity: 0;
   --sx: 24px;
   --sy: -24px;
-  animation: swarm-spark-twinkle 0.86s ease-out infinite;
+  animation: swarm-spark-twinkle calc(0.86s / max(0.05, var(--hive-anim-speed, 1))) ease-out infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .bee-sparks i:nth-child(1) {
@@ -161,72 +166,72 @@
   top: 10%;
   --sx: 24px;
   --sy: -26px;
-  animation-duration: 0.78s;
+  animation-duration: calc(0.78s / max(0.05, var(--hive-anim-speed, 1)));
   animation-delay: calc(var(--bee-delay) * 0.2);
 }
 
 .swarm-hive-root .bee-sparks i:nth-child(2) {
   right: 2%;
   top: 34%;
-  background: #fde047;
+  background: var(--hive-spark-color-2, #fde047);
   --sx: 32px;
   --sy: -8px;
-  animation-duration: 0.92s;
+  animation-duration: calc(0.92s / max(0.05, var(--hive-anim-speed, 1)));
   animation-delay: calc(var(--bee-delay) * 0.2 - 0.16s);
 }
 
 .swarm-hive-root .bee-sparks i:nth-child(3) {
   right: 36%;
   top: 2%;
-  background: #fffbeb;
+  background: var(--hive-spark-color-1, #fffbeb);
   --sx: 8px;
   --sy: -30px;
-  animation-duration: 0.84s;
+  animation-duration: calc(0.84s / max(0.05, var(--hive-anim-speed, 1)));
   animation-delay: calc(var(--bee-delay) * 0.2 - 0.34s);
 }
 
 .swarm-hive-root .bee-sparks i:nth-child(4) {
   right: 8%;
   bottom: 18%;
-  background: #fbbf24;
+  background: var(--hive-spark-color-3, #fbbf24);
   --sx: 26px;
   --sy: 18px;
-  animation-duration: 0.9s;
+  animation-duration: calc(0.9s / max(0.05, var(--hive-anim-speed, 1)));
   animation-delay: calc(var(--bee-delay) * 0.2 - 0.5s);
 }
 
 .swarm-hive-root .bee-sparks i:nth-child(5) {
   left: 14%;
   top: 12%;
-  background: #fef9c3;
+  background: var(--hive-spark-color-1, #fef9c3);
   --sx: -22px;
   --sy: -22px;
-  animation-duration: 0.98s;
+  animation-duration: calc(0.98s / max(0.05, var(--hive-anim-speed, 1)));
   animation-delay: calc(var(--bee-delay) * 0.2 - 0.64s);
 }
 
 .swarm-hive-root .bee-sparks i:nth-child(6) {
   left: 8%;
   bottom: 16%;
-  background: #fcd34d;
+  background: var(--hive-spark-color-2, #fcd34d);
   --sx: -24px;
   --sy: 14px;
-  animation-duration: 0.94s;
+  animation-duration: calc(0.94s / max(0.05, var(--hive-anim-speed, 1)));
   animation-delay: calc(var(--bee-delay) * 0.2 - 0.78s);
 }
 
 .swarm-hive-root .bee-sparks.bee-sparks-soft {
-  --spark-power: 0.68;
+  --spark-power: calc(0.68 * var(--hive-spark-boost, 1));
 }
 
 .swarm-hive-root .bee-sparks.bee-sparks-soft i {
   width: 2.5px;
   height: 2.5px;
-  background: #fef3c7;
+  background: var(--hive-spark-color-1, #fef3c7);
   box-shadow:
-    0 0 5px rgba(253, 224, 71, 0.78),
+    0 0 5px color-mix(in srgb, var(--hive-spark-color-2, #fde047) 78%, transparent),
     0 0 9px rgba(192, 132, 252, 0.42);
-  animation-duration: 1.35s;
+  animation-duration: calc(1.35s / max(0.05, var(--hive-anim-speed, 1)));
 }
 
 .swarm-hive-root .beebox.sz-lg .bee-sparks,
@@ -478,19 +483,19 @@
     transform: translate(0px, 0px) rotate(0deg) scale(1);
   }
   16% {
-    transform: translate(-6.5px, 3.5px) rotate(-12deg) scale(1.03);
+    transform: translate(calc(-6.5px * var(--hive-anim-amp, 1)), calc(3.5px * var(--hive-anim-amp, 1))) rotate(calc(-12deg * var(--hive-anim-amp, 1))) scale(1.03);
   }
   32% {
-    transform: translate(-2px, -6.5px) rotate(-4deg) scale(1.04);
+    transform: translate(calc(-2px * var(--hive-anim-amp, 1)), calc(-6.5px * var(--hive-anim-amp, 1))) rotate(calc(-4deg * var(--hive-anim-amp, 1))) scale(1.04);
   }
   48% {
-    transform: translate(7px, -2.5px) rotate(8deg) scale(1.02);
+    transform: translate(calc(7px * var(--hive-anim-amp, 1)), calc(-2.5px * var(--hive-anim-amp, 1))) rotate(calc(8deg * var(--hive-anim-amp, 1))) scale(1.02);
   }
   64% {
-    transform: translate(2.5px, 4.5px) rotate(5deg) scale(1.03);
+    transform: translate(calc(2.5px * var(--hive-anim-amp, 1)), calc(4.5px * var(--hive-anim-amp, 1))) rotate(calc(5deg * var(--hive-anim-amp, 1))) scale(1.03);
   }
   80% {
-    transform: translate(-5.5px, -4px) rotate(-10deg) scale(1.04);
+    transform: translate(calc(-5.5px * var(--hive-anim-amp, 1)), calc(-4px * var(--hive-anim-amp, 1))) rotate(calc(-10deg * var(--hive-anim-amp, 1))) scale(1.04);
   }
 }
 
@@ -501,10 +506,10 @@
     transform: translate(0px, 0px) rotate(0deg);
   }
   33% {
-    transform: translate(-2px, -4.5px) rotate(-3deg);
+    transform: translate(calc(-2px * var(--hive-anim-amp, 1)), calc(-4.5px * var(--hive-anim-amp, 1))) rotate(calc(-3deg * var(--hive-anim-amp, 1)));
   }
   66% {
-    transform: translate(2px, -2.5px) rotate(2.5deg);
+    transform: translate(calc(2px * var(--hive-anim-amp, 1)), calc(-2.5px * var(--hive-anim-amp, 1))) rotate(calc(2.5deg * var(--hive-anim-amp, 1)));
   }
 }
 
@@ -515,7 +520,7 @@
     transform: translateY(0px);
   }
   50% {
-    transform: translateY(0.8px);
+    transform: translateY(calc(0.8px * var(--hive-anim-amp, 1)));
   }
 }
 
@@ -526,25 +531,25 @@
     transform: translate(0px, 0px) rotate(0deg);
   }
   12.5% {
-    transform: translate(8px, -5.5px) rotate(-11deg);
+    transform: translate(calc(8px * var(--hive-anim-amp, 1)), calc(-5.5px * var(--hive-anim-amp, 1))) rotate(calc(-11deg * var(--hive-anim-amp, 1)));
   }
   25% {
-    transform: translate(10px, 1px) rotate(-5deg);
+    transform: translate(calc(10px * var(--hive-anim-amp, 1)), calc(1px * var(--hive-anim-amp, 1))) rotate(calc(-5deg * var(--hive-anim-amp, 1)));
   }
   37.5% {
-    transform: translate(5.5px, 6px) rotate(7deg);
+    transform: translate(calc(5.5px * var(--hive-anim-amp, 1)), calc(6px * var(--hive-anim-amp, 1))) rotate(calc(7deg * var(--hive-anim-amp, 1)));
   }
   50% {
     transform: translate(0px, 0px) rotate(0deg);
   }
   62.5% {
-    transform: translate(-8px, -5.5px) rotate(11deg);
+    transform: translate(calc(-8px * var(--hive-anim-amp, 1)), calc(-5.5px * var(--hive-anim-amp, 1))) rotate(calc(11deg * var(--hive-anim-amp, 1)));
   }
   75% {
-    transform: translate(-10px, 1px) rotate(5deg);
+    transform: translate(calc(-10px * var(--hive-anim-amp, 1)), calc(1px * var(--hive-anim-amp, 1))) rotate(calc(5deg * var(--hive-anim-amp, 1)));
   }
   87.5% {
-    transform: translate(-5.5px, 6px) rotate(-7deg);
+    transform: translate(calc(-5.5px * var(--hive-anim-amp, 1)), calc(6px * var(--hive-anim-amp, 1))) rotate(calc(-7deg * var(--hive-anim-amp, 1)));
   }
 }
 
@@ -554,7 +559,7 @@
     transform: translate(0px, 0px) scale(0.55);
   }
   18% {
-    opacity: 1;
+    opacity: min(1, calc(1 * var(--hive-spark-boost, 1)));
     transform: translate(
         calc(var(--sx) * var(--spark-scale, 1) * var(--spark-power, 1) * 0.34),
         calc(var(--sy) * var(--spark-scale, 1) * var(--spark-power, 1) * 0.34)
@@ -562,7 +567,7 @@
       scale(1.3);
   }
   62% {
-    opacity: 0.88;
+    opacity: min(1, calc(0.88 * var(--hive-spark-boost, 1)));
     transform: translate(
         calc(var(--sx) * var(--spark-scale, 1) * var(--spark-power, 1) * 0.78),
         calc(var(--sy) * var(--spark-scale, 1) * var(--spark-power, 1) * 0.78)
@@ -704,18 +709,18 @@
     opacity: 0;
   }
   18% {
-    opacity: var(--p-op, 0.65);
+    opacity: min(1, calc(var(--p-op, 0.65) * var(--hive-particle-opacity, 1)));
   }
   38% {
     transform: translate(calc(var(--p-dx, 14px) * 0.42), calc(var(--p-dy, -24px) * 0.36)) scale(1.12);
-    opacity: calc(var(--p-op, 0.65) * 0.62);
+    opacity: min(1, calc(var(--p-op, 0.65) * 0.62 * var(--hive-particle-opacity, 1)));
   }
   62% {
     transform: translate(calc(var(--p-dx, 14px) * 0.7), calc(var(--p-dy, -24px) * 0.66)) scale(0.92);
-    opacity: var(--p-op, 0.65);
+    opacity: min(1, calc(var(--p-op, 0.65) * var(--hive-particle-opacity, 1)));
   }
   82% {
-    opacity: calc(var(--p-op, 0.65) * 0.72);
+    opacity: min(1, calc(var(--p-op, 0.65) * 0.72 * var(--hive-particle-opacity, 1)));
   }
   100% {
     transform: translate(var(--p-dx, 14px), var(--p-dy, -24px)) scale(1.1);
@@ -727,11 +732,11 @@
   0%,
   100% {
     filter: brightness(0.88);
-    box-shadow: 0 0 6px rgba(251, 191, 36, 0.52);
+    box-shadow: 0 0 6px var(--hive-particle-glow, rgba(251, 191, 36, 0.52));
   }
   50% {
     filter: brightness(1.3);
-    box-shadow: 0 0 10px rgba(254, 240, 138, 0.92);
+    box-shadow: 0 0 10px var(--hive-particle-glow, rgba(254, 240, 138, 0.92));
   }
 }
 
@@ -790,25 +795,30 @@
 
 /* 1. WORKING: rapid energetic wingbeat + lively purposeful work motion */
 .swarm-hive-root .beebox[data-state="working"] .beewrap canvas:nth-child(2) {
-  animation: swarm-bee-flap 0.085s steps(1, end) infinite;
+  animation: swarm-bee-flap calc(0.085s / max(0.05, var(--hive-anim-speed, 1))) steps(1, end) infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .beebox[data-state="working"] .beewrap {
-  animation: swarm-bee-busy 1.1s ease-in-out var(--bee-delay) infinite;
+  animation: swarm-bee-busy calc(1.1s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out var(--bee-delay) infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 /* Queen Bee ("матка") working: brisk yet regal wingbeats */
 .swarm-hive-root .beebox.bee-queen[data-state="working"] .beewrap canvas:nth-child(2) {
-  animation: swarm-bee-flap 0.13s steps(1, end) infinite;
+  animation: swarm-bee-flap calc(0.13s / max(0.05, var(--hive-anim-speed, 1))) steps(1, end) infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .beebox.bee-queen[data-state="working"] .beewrap {
-  animation: swarm-bee-busy 1.55s ease-in-out infinite;
+  animation: swarm-bee-busy calc(1.55s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 /* Multi-bee chamber collective figure-8 waggle dance (working bees only) */
 .swarm-hive-root .beebox.bee-swarming[data-state="working"] .beewrap {
-  animation: swarm-bee-waggle 1.85s ease-in-out var(--bee-delay) infinite;
+  animation: swarm-bee-waggle calc(1.85s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out var(--bee-delay) infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .beebox.bee-swarming.bee-swarm-ccw[data-state="working"] .beewrap {
@@ -817,19 +827,23 @@
 
 /* 2. THINKING: brisk focused wingbeat + lively levitation */
 .swarm-hive-root .beebox[data-state="thinking"] .beewrap canvas:nth-child(2) {
-  animation: swarm-bee-flap 0.18s steps(1, end) infinite;
+  animation: swarm-bee-flap calc(0.18s / max(0.05, var(--hive-anim-speed, 1))) steps(1, end) infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .beebox[data-state="thinking"] .beewrap {
-  animation: swarm-bee-think-hover 2s ease-in-out var(--bee-delay) infinite;
+  animation: swarm-bee-think-hover calc(2s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out var(--bee-delay) infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .beebox.bee-queen[data-state="thinking"] .beewrap canvas:nth-child(2) {
-  animation: swarm-bee-flap 0.24s steps(1, end) infinite;
+  animation: swarm-bee-flap calc(0.24s / max(0.05, var(--hive-anim-speed, 1))) steps(1, end) infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .beebox.bee-queen[data-state="thinking"] .beewrap {
-  animation: swarm-bee-think-hover 2.5s ease-in-out infinite;
+  animation: swarm-bee-think-hover calc(2.5s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 /* 3. WAITING (perched alert): folded wings (NO flapping), super subtle breathing settle even in multi-bee chambers */
@@ -840,7 +854,8 @@
 
 .swarm-hive-root .beebox[data-state="waiting"] .beewrap,
 .swarm-hive-root .beebox.bee-swarming[data-state="waiting"] .beewrap {
-  animation: swarm-bee-perch 4.5s ease-in-out var(--bee-delay) infinite;
+  animation: swarm-bee-perch calc(4.5s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out var(--bee-delay) infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 /* 4. STOPPED / LANDED: completely stationary */
@@ -858,13 +873,15 @@
 .swarm-hive-root .hive-buzz-ring {
   transform-box: fill-box;
   transform-origin: center;
-  animation: swarm-vortex-spin 18s linear infinite;
+  animation: swarm-vortex-spin calc(18s / max(0.05, var(--hive-anim-speed, 1))) linear infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .hive-arrival-ripple {
   transform-box: fill-box;
   transform-origin: center;
-  animation: swarm-arrival-ripple 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  animation: swarm-arrival-ripple calc(2.1s / max(0.05, var(--hive-anim-speed, 1))) cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .beebox[data-state="stopped"] {
@@ -877,17 +894,20 @@
 .swarm-hive-root .beebox.bee-has-error[data-state] .beewrap,
 .swarm-hive-root .beebox.bee-has-error.bee-swarming[data-state] .beewrap,
 .swarm-hive-root .beebox.bee-has-error.bee-queen[data-state] .beewrap {
-  animation: swarm-bee-error 1.45s ease-in-out infinite;
+  animation: swarm-bee-error calc(1.45s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 /* Balanced Warm Amber Beehive Stage (Preset P1 · bg101 · honey103 · lines75 · warm neighbor glow) */
 .swarm-hive-root .hive-cavern {
   position: relative;
   border-radius: 14px;
-  border: 1px solid rgba(245, 184, 61, 0.28);
-  background:
+  border: 1px solid var(--hive-cavern-border, rgba(245, 184, 61, 0.28));
+  background: var(
+    --hive-cavern-bg,
     radial-gradient(ellipse 68% 66% at 50% 50%, rgba(162, 100, 18, 0.34) 0%, rgba(72, 44, 10, 0.40) 48%, rgba(20, 13, 6, 0.96) 100%),
-    linear-gradient(180deg, #251808 0%, #181006 55%, #120b04 100%);
+    linear-gradient(180deg, #251808 0%, #181006 55%, #120b04 100%)
+  );
   box-shadow:
     inset 0 1px 0 rgba(254, 240, 138, 0.12),
     inset 0 0 32px rgba(0, 0, 0, 0.48),
@@ -898,29 +918,77 @@
 .swarm-hive-root .hive-drip {
   transform-box: fill-box;
   transform-origin: top center;
-  animation: swarm-honey-drip 7s ease-in-out infinite;
+  animation: swarm-honey-drip calc(7s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .hive-drip-alt {
   transform-box: fill-box;
   transform-origin: top center;
-  animation: swarm-honey-drip 9s ease-in-out -3.4s infinite;
+  animation: swarm-honey-drip calc(9s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out -3.4s infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .hive-pollen {
   position: absolute;
+  width: var(--p-sz, 3px);
+  height: var(--p-sz, 3px);
   border-radius: 999px;
-  background: radial-gradient(circle, #fffbeb 0%, #fef08a 38%, #f59e0b 74%, transparent 100%);
-  box-shadow: 0 0 8px rgba(251, 191, 36, 0.78);
+  background: var(
+    --hive-particle-bg,
+    radial-gradient(
+      circle,
+      var(--hive-particle-color-1, #fffbeb) 0%,
+      var(--hive-particle-color-2, #fef08a) 38%,
+      var(--hive-particle-color-3, #f59e0b) 74%,
+      transparent 100%
+    )
+  );
+  box-shadow: 0 0 8px var(--hive-particle-glow, rgba(251, 191, 36, 0.78));
   pointer-events: none;
   will-change: transform, opacity;
   animation:
-    swarm-pollen-drift var(--p-dur, 8s) ease-in-out var(--p-del, 0s) infinite,
-    swarm-pollen-shimmer 2.8s ease-in-out var(--p-del, 0s) infinite;
+    swarm-pollen-drift calc(var(--p-dur, 8s) / max(0.05, var(--hive-anim-speed, 1))) ease-in-out var(--p-del, 0s) infinite,
+    swarm-pollen-shimmer calc(2.8s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out var(--p-del, 0s) infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
+}
+
+.swarm-hive-root[data-particle-style="stardust"] .hive-pollen {
+  width: calc(var(--p-sz, 3px) * 1.45);
+  height: calc(var(--p-sz, 3px) * 1.45);
+  border-radius: 1px;
+  clip-path: polygon(50% 0%, 64% 36%, 100% 50%, 64% 64%, 50% 100%, 36% 64%, 0% 50%, 36% 36%);
+  box-shadow: 0 0 10px var(--hive-particle-glow, rgba(186, 230, 253, 0.78));
+}
+
+.swarm-hive-root[data-particle-style="sparks"] .hive-pollen {
+  width: calc(var(--p-sz, 3px) * 1.9);
+  height: max(1.5px, calc(var(--p-sz, 3px) * 0.55));
+  border-radius: 1px;
+  box-shadow:
+    0 0 7px var(--hive-particle-glow, rgba(34, 211, 238, 0.82)),
+    0 0 12px var(--hive-particle-color-2, #22d3ee);
+}
+
+.swarm-hive-root[data-particle-style="snow"] .hive-pollen {
+  border-radius: 999px;
+  background: radial-gradient(
+    circle,
+    var(--hive-particle-color-1, #ffffff) 0%,
+    var(--hive-particle-color-2, #e0f2fe) 58%,
+    transparent 100%
+  );
+  box-shadow: 0 0 6px var(--hive-particle-glow, rgba(224, 242, 254, 0.72));
+}
+
+.swarm-hive-root[data-particles-off="true"] .hive-pollen,
+.swarm-hive-root[data-particles-off="true"] .bee-sparks {
+  display: none;
 }
 
 .swarm-hive-root .hive-queen-halo {
-  animation: swarm-queen-aura 3.6s ease-in-out infinite;
+  animation: swarm-queen-aura calc(3.6s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .hive-cell-group {
@@ -929,19 +997,22 @@
 
 .swarm-hive-root .hive-cell-group:hover,
 .swarm-hive-root .hive-cell-group.hive-cell-group-lit {
-  filter: brightness(1.16) drop-shadow(0 0 11px rgba(251, 191, 36, 0.3));
+  filter: brightness(1.16) drop-shadow(0 0 11px var(--hive-bee-hover-glow, rgba(251, 191, 36, 0.3)));
 }
 
 .swarm-hive-root .hive-cell-busy-rim {
-  animation: swarm-cell-pulse 2.2s ease-in-out infinite;
+  animation: swarm-cell-pulse calc(2.2s / max(0.05, var(--hive-anim-speed, 1))) ease-in-out infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .hv-ln-wait {
-  animation: swarm-hv-march 1.1s linear infinite;
+  animation: swarm-hv-march calc(1.1s / max(0.05, var(--hive-anim-speed, 1))) linear infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .hv-ln-beam {
-  animation: swarm-beam-flow 1.8s linear infinite;
+  animation: swarm-beam-flow calc(1.8s / max(0.05, var(--hive-anim-speed, 1))) linear infinite;
+  animation-play-state: var(--hive-anim-play-state, running);
 }
 
 .swarm-hive-root .hive-bee-btn {
@@ -949,26 +1020,31 @@
 }
 
 .swarm-hive-root .hive-bee-btn .beewrap {
-  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.65)) drop-shadow(0 0 6px rgba(254, 243, 199, 0.18));
+  filter:
+    brightness(var(--hive-bee-brightness, 1))
+    saturate(var(--hive-bee-saturation, 1))
+    hue-rotate(var(--hive-bee-hue-rotate, 0deg))
+    drop-shadow(0 2px 3px rgba(0, 0, 0, 0.65))
+    drop-shadow(0 0 6px rgba(254, 243, 199, 0.18));
 }
 
 .swarm-hive-root .hive-bee-btn:hover {
   z-index: 25;
-  filter: drop-shadow(0 0 8px rgba(251, 191, 36, 0.55));
+  filter: drop-shadow(0 0 8px var(--hive-bee-hover-glow, rgba(251, 191, 36, 0.55)));
 }
 
 .swarm-hive-root .hive-bee-btn:focus-visible {
   outline: none;
   filter:
-    drop-shadow(0 0 6px rgba(254, 240, 138, 0.85))
-    drop-shadow(0 0 12px rgba(251, 191, 36, 0.58));
+    drop-shadow(0 0 6px var(--hive-bee-sel-glow-inner, rgba(254, 240, 138, 0.85)))
+    drop-shadow(0 0 12px var(--hive-bee-sel-glow-outer, rgba(251, 191, 36, 0.58)));
 }
 
 .swarm-hive-root .hive-bee-btn[data-selected="true"] {
   z-index: 30;
   filter:
-    drop-shadow(0 0 6px rgba(254, 240, 138, 0.92))
-    drop-shadow(0 0 15px rgba(251, 191, 36, 0.68));
+    drop-shadow(0 0 6px var(--hive-bee-sel-glow-inner, rgba(254, 240, 138, 0.92)))
+    drop-shadow(0 0 15px var(--hive-bee-sel-glow-outer, rgba(251, 191, 36, 0.68)));
 }
 
 .swarm-hive-root .hive-bee-btn[data-selected="true"] .beebox[data-state="stopped"] {
@@ -994,7 +1070,7 @@
   animation: swarm-shimmer 2.6s linear infinite;
 }
 
-/* Calm mode (user toggle) or reduced motion preference */
+/* Calm mode (user toggle), animation-off setting, or reduced motion preference */
 .swarm-hive-root.swarm-hive-calm .beewrap canvas:nth-child(2),
 .swarm-hive-root.swarm-hive-calm .beewrap,
 .swarm-hive-root.swarm-hive-calm .bee-aura,
@@ -1014,24 +1090,52 @@
 .swarm-hive-root.swarm-hive-calm .hive-buzz-ring,
 .swarm-hive-root.swarm-hive-calm .hive-arrival-ripple,
 .swarm-hive-root.swarm-hive-calm .hive-status-ping::after,
-.swarm-hive-root.swarm-hive-calm .swarm-shimmer-text {
+.swarm-hive-root.swarm-hive-calm .swarm-shimmer-text,
+.swarm-hive-root[data-anim-off="true"] .beewrap canvas:nth-child(2),
+.swarm-hive-root[data-anim-off="true"] .beewrap,
+.swarm-hive-root[data-anim-off="true"] .bee-aura,
+.swarm-hive-root[data-anim-off="true"] .bee-think-aura,
+.swarm-hive-root[data-anim-off="true"] .bee-error-aura,
+.swarm-hive-root[data-anim-off="true"] .bee-sparks i,
+.swarm-hive-root[data-anim-off="true"] .bee-think-dots i,
+.swarm-hive-root[data-anim-off="true"] .bee-error-bang,
+.swarm-hive-root[data-anim-off="true"] .bee-zzz,
+.swarm-hive-root[data-anim-off="true"] .hive-drip,
+.swarm-hive-root[data-anim-off="true"] .hive-drip-alt,
+.swarm-hive-root[data-anim-off="true"] .hive-pollen,
+.swarm-hive-root[data-anim-off="true"] .hive-queen-halo,
+.swarm-hive-root[data-anim-off="true"] .hive-cell-busy-rim,
+.swarm-hive-root[data-anim-off="true"] .hv-ln-wait,
+.swarm-hive-root[data-anim-off="true"] .hv-ln-beam,
+.swarm-hive-root[data-anim-off="true"] .hive-buzz-ring,
+.swarm-hive-root[data-anim-off="true"] .hive-arrival-ripple,
+.swarm-hive-root[data-anim-off="true"] .hive-status-ping::after,
+.swarm-hive-root[data-anim-off="true"] .swarm-shimmer-text {
   animation: none !important;
 }
 
-.swarm-hive-root.swarm-hive-calm .bee-think-dots i {
+.swarm-hive-root.swarm-hive-calm .bee-think-dots i,
+.swarm-hive-root[data-anim-off="true"] .bee-think-dots i {
   opacity: 0.95;
   transform: none;
+}
+
+.swarm-hive-root[data-anim-off="true"] .hive-pollen {
+  opacity: min(1, calc(var(--p-op, 0.65) * 0.72 * var(--hive-particle-opacity, 1)));
 }
 
 .swarm-hive-root.swarm-hive-calm .bee-sparks,
 .swarm-hive-root.swarm-hive-calm .hive-pollen,
 .swarm-hive-root.swarm-hive-calm .hive-buzz-ring,
 .swarm-hive-root.swarm-hive-calm .hive-arrival-ripple,
-.swarm-hive-root.swarm-hive-calm .bee-zzz {
+.swarm-hive-root.swarm-hive-calm .bee-zzz,
+.swarm-hive-root[data-anim-off="true"] .hive-buzz-ring,
+.swarm-hive-root[data-anim-off="true"] .hive-arrival-ripple {
   display: none;
 }
 
-.swarm-hive-root.swarm-hive-calm .swarm-shimmer-text {
+.swarm-hive-root.swarm-hive-calm .swarm-shimmer-text,
+.swarm-hive-root[data-anim-off="true"] .swarm-shimmer-text {
   background: none;
   -webkit-background-clip: initial;
   background-clip: initial;

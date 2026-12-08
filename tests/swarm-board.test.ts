@@ -1,9 +1,30 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import {
+  extractBbThreadBoardMessages,
+  mapBbThreadToMember,
+  mergeSwarmAndBbSubthreads,
+  normalizeSubthreadName,
+} from "../bb-threads.ts";
 import { computeSwarmActiveSummary, readSwarmBoard, readSwarmScreenshot } from "../swarm-board.ts";
+import {
+  deriveSummaryFromSnapshot,
+  getCachedSwarmSnapshot,
+  isAnySwarmTabShowing,
+  isSwarmDisabled,
+  isSwarmDocked,
+  isSwarmSidebarActive,
+  notifyHostThreadChanged,
+  recordSwarmSnapshot,
+  resolveDisplayedSwarmThreadId,
+  setSwarmDisabled,
+  setSwarmDocked,
+  setSwarmTabShowing,
+  unifyOtherThreadsPanelWidthOverrides,
+} from "../swarm-store.ts";
 
 test("readSwarmBoard parses plan, members, board posts, and screenshot entries", () => {
   const root = mkdtempSync(join(tmpdir(), "swarm-board-test-"));
@@ -121,6 +142,7 @@ import {
   hexChordWidth,
   isDoneStatusMessage,
   MAX_BEES_PER_CELL,
+  QUEEN_LINK_COLOR,
   resolveBeeState,
   wrapHexTitle,
 } from "../hive-layout.ts";
@@ -1445,5 +1467,723 @@ test("archived unplanned workers from earlier sprints can be hidden while preser
   assert.deepEqual(
     staleFiltered.flatMap((c) => c.bees.map((b) => b.name)).sort(),
     ["monitor", "new-live-a", "new-live-b"],
+  );
+});
+
+test("observer-only Monitor cells (planned and planless) exclude observer from task counters", () => {
+  const plannedSnap: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot("3734f300-5300-44a0-b8ea-61d32cef1369"),
+    exists: true,
+    members: [
+      makeMember("coordinator", { turnEnded: true }),
+      makeMember("task-1", { killed: true }),
+      makeMember("task-2", { killed: true }),
+      makeMember("task-3", { killed: true }),
+      makeMember("task-4", { killed: true }),
+      makeMember("monitor", { role: "worker", phase: "RUNNING", wakeMode: "anything", turnEnded: true }),
+    ],
+    plan: {
+      goalTitle: "4 tasks + waiting monitor",
+      goalLine: null,
+      tasks: {},
+      threads: [
+        { id: "t-1", title: "One", goal: null, tasks: ["task-1"] },
+        { id: "t-2", title: "Two", goal: null, tasks: ["task-2"] },
+        { id: "t-3", title: "Three", goal: null, tasks: ["task-3"] },
+        { id: "t-4", title: "Four", goal: null, tasks: ["task-4"] },
+        { id: "t-monitor", title: "Monitor", goal: null, tasks: ["monitor"] },
+      ],
+    },
+  };
+
+  const plannedCells = buildHiveCells(plannedSnap);
+  const monPlanned = plannedCells.find((c) => c.id === "t-monitor");
+  assert.ok(monPlanned);
+  assert.equal(monPlanned.isObserverOnly, true);
+  assert.equal(monPlanned.total, 0);
+  assert.equal(monPlanned.done, 0);
+  assert.equal(plannedCells.reduce((a, c) => a + c.total, 0), 4);
+  assert.equal(plannedCells.reduce((a, c) => a + c.done, 0), 4);
+
+  const planlessSnap: SwarmBoardSnapshot = {
+    ...plannedSnap,
+    plan: null,
+  };
+  const planlessCells = buildHiveCells(planlessSnap);
+  const monObs = planlessCells.find((c) => c.id === "_observers");
+  assert.ok(monObs);
+  assert.equal(monObs.isObserverOnly, true);
+  assert.equal(monObs.total, 0);
+  assert.equal(monObs.done, 0);
+});
+
+test("bb-threads normalizes names, maps telemetry, merges hybrid swarms, and separates pub-* groups cleanly", () => {
+  const used = new Set<string>(["coordinator"]);
+  assert.equal(
+    normalizeSubthreadName("pub-dzen (gemini-4-neon)", null, "thr_abc123", used),
+    "pub-dzen",
+  );
+  assert.equal(
+    normalizeSubthreadName("pub-dzen (codex)", null, "thr_def456", used),
+    "pub-dzen-2",
+  );
+  assert.equal(normalizeSubthreadName("Coordinator", null, "thr_xyz999", used), "thread-xyz999");
+
+  const activeSub = mapBbThreadToMember(
+    {
+      id: "thr_sub1",
+      providerId: "acp-antigravity",
+      status: "active",
+      title: "pub-dzen (gemini-4-neon)",
+      updatedAt: 1_796_736_000_000,
+    },
+    [
+      {
+        seq: 1,
+        type: "client/turn/requested",
+        createdAt: 1_796_735_900_000,
+        data: {
+          senderThreadId: "thr_root",
+          input: [{ type: "text", text: "Опубликуй кейс в Дзен" }],
+          execution: { model: "gemini-4-neon" },
+        },
+      },
+      {
+        seq: 2,
+        type: "item/started",
+        createdAt: 1_796_735_910_000,
+        data: { item: { id: "i1", type: "fileRead", path: "platforms/dzen/publish.md" } },
+      },
+      {
+        seq: 3,
+        type: "thread/tokenUsage/updated",
+        createdAt: 1_796_735_920_000,
+        data: { tokenUsage: { total: { inputTokens: 12_000, outputTokens: 900 } } },
+      },
+    ],
+    "pub-dzen",
+    false,
+  );
+  assert.equal(activeSub.kind, "bb-thread");
+  assert.equal(activeSub.bbThreadId, "thr_sub1");
+  assert.equal(activeSub.providerId, "acp-antigravity");
+  assert.equal(activeSub.model, "gemini-4-neon");
+  assert.equal(resolveBeeState(activeSub), "working");
+  assert.equal(activeSub.activity, "Read publish.md");
+  assert.equal(activeSub.inputTokens, 12_000);
+  assert.equal(activeSub.outputTokens, 900);
+
+  const doneIdleSub = mapBbThreadToMember(
+    {
+      id: "thr_sub2",
+      providerId: "codex",
+      status: "idle",
+      title: "pub-telegram",
+      updatedAt: 1_796_736_050_000,
+    },
+    [
+      {
+        seq: 1,
+        type: "client/turn/requested",
+        createdAt: 1_796_736_010_000,
+        data: {
+          senderThreadId: "thr_root",
+          input: [{ type: "text", text: "Запости в Telegram" }],
+          execution: { model: "gpt-6.2-astra" },
+        },
+      },
+      {
+        seq: 2,
+        type: "item/completed",
+        createdAt: 1_796_736_040_000,
+        data: { item: { id: "m1", type: "agentMessage", text: "Готово, опубликовано." } },
+      },
+      { seq: 3, type: "turn/completed", createdAt: 1_796_736_041_000, data: { status: "completed" } },
+    ],
+    "pub-telegram",
+    false,
+  );
+  assert.equal(doneIdleSub.kind, "bb-thread");
+  assert.equal(resolveBeeState(doneIdleSub), "waiting");
+  assert.equal(formatBeeStatusText(doneIdleSub), "ready");
+
+  const bbMsgs = extractBbThreadBoardMessages(
+    "coordinator",
+    [
+      {
+        memberName: "pub-telegram",
+        threadId: "thr_sub2",
+        events: [
+          {
+            seq: 1,
+            type: "client/turn/requested",
+            createdAt: 1_796_736_010_000,
+            data: { senderThreadId: "thr_root", input: [{ type: "text", text: "Запости" }] },
+          },
+          {
+            seq: 2,
+            type: "item/completed",
+            createdAt: 1_796_736_040_000,
+            data: { item: { id: "m1", type: "agentMessage", text: "Готово" } },
+          },
+          { seq: 3, type: "turn/completed", createdAt: 1_796_736_041_000, data: { status: "completed" } },
+        ],
+      },
+    ],
+    new Map([["thr_root", "coordinator"]]),
+  );
+  assert.equal(bbMsgs.length, 2);
+  const tickets = buildBoardTickets(bbMsgs, [makeMember("coordinator"), doneIdleSub]);
+  assert.equal(tickets.length, 1);
+  assert.equal(
+    classifyBoardTicketStatus(tickets[0]!, new Map([["pub-telegram", doneIdleSub]])),
+    "done",
+  );
+
+  // Merge native /swarm + BB subthreads (hybrid Content Factory scenario)
+  const nativeSnap: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot("3734f300-5300-44a0-b8ea-61d32cef1369"),
+    exists: true,
+    members: [
+      makeMember("coordinator", { turnEnded: true }),
+      makeMember("pub-legacy", { killed: true }),
+    ],
+    messages: [
+      { seq: 1, agent: "coordinator", text: "@pub-legacy check", time: "2026-12-08 10:00:00", timeMs: 1_796_730_000_000, kind: "brief", channel: null },
+    ],
+    totalMessages: 1,
+  };
+  const bbSnap: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot(null),
+    exists: true,
+    rootThreadId: "thr_root",
+    members: [
+      mapBbThreadToMember({ id: "thr_root", providerId: "acp-antigravity-acp", status: "idle" }, [], "coordinator", true),
+      activeSub,
+      doneIdleSub,
+    ],
+    messages: bbMsgs,
+    totalMessages: bbMsgs.length,
+  };
+  // Pure BB-only mode keeps coordinator as kind: "bb-thread", role: "coordinator"
+  const pureBbMerged = mergeSwarmAndBbSubthreads(
+    emptySwarmBoardSnapshot(null),
+    bbSnap,
+  );
+  assert.equal(pureBbMerged.hasNativeSwarm, false);
+  assert.equal(pureBbMerged.hasSubthreads, true);
+  assert.equal(pureBbMerged.members.find((m) => m.name === "coordinator")?.kind, "bb-thread");
+  assert.equal(pureBbMerged.members.find((m) => m.name === "coordinator")?.role, "coordinator");
+  assert.equal(pureBbMerged.members.some((m) => m.role === "hub"), false);
+
+  const merged = mergeSwarmAndBbSubthreads(nativeSnap, bbSnap);
+  assert.equal(merged.hasNativeSwarm, true);
+  assert.equal(merged.hasSubthreads, true);
+  assert.equal(merged.rootThreadId, "thr_root");
+  // Hybrid mode NEVER overwrites native Queen Bee coordinator's kind to "bb-thread"
+  const nativeCoord = merged.members.find((m) => m.name === "coordinator");
+  assert.equal(nativeCoord?.kind, "swarm");
+  assert.equal(nativeCoord?.role, "coordinator");
+
+  // Adds a separate BB Hub orchestrator (`thread-hub`, role: "hub", kind: "bb-thread")
+  const bbHub = merged.members.find((m) => m.role === "hub");
+  assert.ok(bbHub, "Expected separate BB Hub orchestrator member in hybrid mode");
+  assert.equal(bbHub.name, "thread-hub");
+  assert.equal(bbHub.kind, "bb-thread");
+  assert.equal(bbHub.bbThreadId, "thr_root");
+  assert.equal(bbHub.providerId, "acp-antigravity-acp");
+
+  // Rewrites BB messages & @coordinator mentions to @thread-hub while preserving native messages
+  const rewrittenDispatch = merged.messages.find((m) => m.channel === "subthread" && m.kind === "brief");
+  const rewrittenReply = merged.messages.find((m) => m.channel === "subthread" && m.kind === null);
+  assert.equal(rewrittenDispatch?.agent, "thread-hub");
+  assert.match(rewrittenDispatch?.text ?? "", /^@pub-telegram /);
+  assert.equal(rewrittenReply?.agent, "pub-telegram");
+  assert.match(rewrittenReply?.text ?? "", /@thread-hub/);
+  assert.equal(/@coordinator\b/.test(rewrittenReply?.text ?? ""), false);
+
+  const nativeBrief = merged.messages.find((m) => m.channel === null);
+  assert.equal(nativeBrief?.agent, "coordinator");
+
+  // Collision-safe hub name when a native worker is already named "thread-hub"
+  const collidingSnap: SwarmBoardSnapshot = {
+    ...nativeSnap,
+    members: [
+      makeMember("coordinator", { turnEnded: true }),
+      makeMember("thread-hub", { turnEnded: true }),
+    ],
+  };
+  const collidedMerged = mergeSwarmAndBbSubthreads(collidingSnap, bbSnap);
+  const collidedHub = collidedMerged.members.find((m) => m.role === "hub");
+  assert.equal(collidedHub?.name, "thread-hub-2");
+  assert.equal(
+    collidedMerged.messages.some((m) => m.channel === "subthread" && m.agent === "thread-hub-2"),
+    true,
+  );
+  assert.equal(
+    collidedMerged.messages.some((m) => m.channel === "subthread" && m.text.includes("@thread-hub-2")),
+    true,
+  );
+
+  // pub-* subthreads group into `Pub` with cellSource === "bb-thread" and total === 0,
+  // completely separated from native `pub-legacy`, AND `bb__hub` sits first as hub orchestrator!
+  const mergedCells = buildHiveCells(merged);
+  assert.equal(mergedCells[0]?.id, "bb__hub");
+  assert.equal(mergedCells[0]?.isHubOrchestrator, true);
+  assert.equal(mergedCells[0]?.total, 0);
+  assert.equal(mergedCells[0]?.done, 0);
+  assert.equal(mergedCells[0]?.tone, "idle");
+
+  const pubSubCell = mergedCells.find((c) => c.id === "bb__domain_pub");
+  assert.ok(pubSubCell, "Expected BB pub-* subthreads to group into bb__domain_pub");
+  assert.equal(pubSubCell.cellSource, "bb-thread");
+  assert.equal(pubSubCell.total, 0);
+  assert.deepEqual(
+    pubSubCell.bees.map((b) => b.name).sort(),
+    ["pub-dzen", "pub-telegram"],
+  );
+});
+
+test("dual orchestrators in hybrid hive: bb__hub matches Queen Bee scale, keeps independent links/tickets, and excludes hub from subthreadCount", () => {
+  const nowMs = Date.parse("2026-12-08T18:00:00Z");
+  const nativeSnap: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot("3734f300-5300-44a0-b8ea-61d32cef1369"),
+    exists: true,
+    generatedAtMs: nowMs,
+    plan: {
+      goalTitle: "Hybrid Release",
+      goalLine: null,
+      tasks: { "swarm-builder": "Ship code", "swarm-verifier": "Run tests" },
+      threads: [
+        { id: "t-build", title: "Build", goal: null, tasks: ["swarm-builder"] },
+        { id: "t-verify", title: "Verify", goal: null, tasks: ["swarm-verifier"] },
+      ],
+    },
+    members: [
+      makeMember("coordinator", { turnEnded: false }),
+      makeMember("swarm-builder", { turnEnded: false }),
+      makeMember("swarm-verifier", { turnEnded: true }),
+    ],
+    messages: [
+      { seq: 1, agent: "coordinator", text: "@swarm-builder build feature", time: null, timeMs: nowMs - 60_000, kind: "brief", channel: null },
+      { seq: 2, agent: "swarm-builder", text: "@coordinator [done] feature built", time: null, timeMs: nowMs - 40_000, kind: null, channel: null },
+      // Add 18 more native noise posts so a naive single-slice(-16) would starve earlier BB subthread messages
+      ...Array.from({ length: 18 }, (_, i) => ({
+        seq: 3 + i,
+        agent: "coordinator",
+        text: `@swarm-verifier check batch ${i + 1}`,
+        time: null,
+        timeMs: nowMs - (35_000 - i * 1_000),
+        kind: null,
+        channel: null,
+      })),
+    ],
+    totalMessages: 20,
+  };
+
+  const bbRoot = mapBbThreadToMember(
+    { id: "thr_root", providerId: "acp-antigravity", status: "active", title: "Main Release Thread" },
+    [],
+    "coordinator",
+    true,
+  );
+  const subA = mapBbThreadToMember(
+    { id: "thr_sub_a", providerId: "codex", status: "active", title: "pub-x" },
+    [],
+    "pub-x",
+    false,
+  );
+  const subB = mapBbThreadToMember(
+    { id: "thr_sub_b", providerId: "codex", status: "idle", title: "pub-tg" },
+    [],
+    "pub-tg",
+    false,
+  );
+  const bbSnap: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot(null),
+    exists: true,
+    rootThreadId: "thr_root",
+    generatedAtMs: nowMs,
+    members: [bbRoot, subA, subB],
+    messages: [
+      { seq: 1, agent: "coordinator", text: "@pub-x publish X thread", time: null, timeMs: nowMs - 55_000, kind: "brief", channel: "subthread" },
+      { seq: 2, agent: "coordinator", text: "@pub-tg publish TG post", time: null, timeMs: nowMs - 50_000, kind: "brief", channel: "subthread" },
+      { seq: 3, agent: "pub-tg", text: "@coordinator Published TG post", time: null, timeMs: nowMs - 45_000, kind: null, channel: "subthread" },
+    ],
+    totalMessages: 3,
+  };
+
+  const hybrid = mergeSwarmAndBbSubthreads(nativeSnap, bbSnap);
+
+  // Hub chamber is first, ring-1 adjacent to (0,0), never archived, busy when active, and sized identically to Queen Bee
+  const cells = buildHiveCells(hybrid, { hideArchivedUnplanned: true });
+  assert.equal(cells[0]?.id, "bb__hub");
+  assert.equal(cells[0]?.isHubOrchestrator, true);
+  assert.equal(cells[0]?.title, "Main Release Thread");
+  assert.equal(cells[0]?.total, 0);
+  assert.equal(cells[0]?.done, 0);
+  assert.equal(cells[0]?.tone, "busy");
+
+  for (const width of [360, 640, 1100]) {
+    const layout = computeHiveLayout({
+      cells,
+      coordinator: hybrid.members.find((m) => m.name === "coordinator")!,
+      containerWidth: width,
+      zoomScale: 1,
+    });
+    const hubCell = layout.cells.find((pc) => pc.cell.id === "bb__hub");
+    assert.ok(hubCell);
+    assert.equal(axialDistance(hubCell.q, hubCell.r, 0, 0), 1, `bb__hub must sit in ring-1 at width=${width}`);
+
+    const queenBee = layout.bees.get("coordinator");
+    const hubBee = layout.bees.get("thread-hub");
+    assert.ok(queenBee && hubBee);
+    assert.equal(hubBee.queen, true);
+    assert.equal(hubBee.size, queenBee.size, `Hub size must match Queen Bee at width=${width}`);
+  }
+
+  // Independent links in hybrid mode: BOTH Queen <-> swarm workers AND thread-hub <-> BB subthreads appear
+  const layout = computeHiveLayout({
+    cells,
+    coordinator: hybrid.members.find((m) => m.name === "coordinator")!,
+    containerWidth: 1100,
+    zoomScale: 1,
+  });
+  const links = computeHiveLinks(hybrid, layout.bees, nowMs);
+  const swarmLink = links.find(
+    (l) => (l.from === "coordinator" && l.to === "swarm-verifier") || (l.from === "swarm-builder" && l.to === "coordinator"),
+  );
+  const hubDispatch = links.find((l) => l.from === "thread-hub" && l.to === "pub-x");
+  const hubReport = links.find((l) => l.from === "pub-tg" && l.to === "thread-hub");
+  assert.ok(swarmLink, "Expected Queen Bee <-> swarm worker link to be visible");
+  assert.ok(hubDispatch, "Expected thread-hub -> pub-x link to survive high native volume");
+  assert.equal(hubDispatch.fromColor, QUEEN_LINK_COLOR);
+  assert.equal(hubDispatch.intent, "dispatch");
+  assert.ok(hubReport, "Expected pub-tg -> thread-hub report link");
+  assert.equal(hubReport.intent, "done");
+  // No cross-wire links between native coordinator and BB subthreads
+  assert.equal(
+    links.some((l) => (l.from === "coordinator" && l.to.startsWith("pub-")) || (l.from.startsWith("pub-") && l.to === "coordinator")),
+    false,
+  );
+
+  // Independent tickets in buildBoardTickets: thread-hub <-> pub-tg pairs into one clean ticket
+  const tickets = buildBoardTickets(hybrid.messages, hybrid.members);
+  const tgTicket = tickets.find((t) => t.targetAgent === "pub-tg");
+  assert.ok(tgTicket, "Expected thread-hub -> pub-tg ticket");
+  assert.equal(tgTicket.task?.agent, "thread-hub");
+  assert.equal(tgTicket.replies.length, 1);
+  assert.equal(tgTicket.replies[0]?.agent, "pub-tg");
+
+  const swarmTicket = tickets.find((t) => t.targetAgent === "swarm-builder");
+  assert.ok(swarmTicket, "Expected coordinator -> swarm-builder ticket");
+  assert.equal(swarmTicket.task?.agent, "coordinator");
+  assert.equal(swarmTicket.replies.length, 1);
+
+  // deriveSummaryFromSnapshot excludes role: "hub" from subthreadCount and task workers
+  const summary = deriveSummaryFromSnapshot("thr_root", hybrid);
+  assert.equal(summary.subthreadCount, 2);
+  assert.equal(summary.hasSubthreads, true);
+
+  // Idle hub + archived subthreads + killed swarm workers => active === false (hub is not counted as a live task worker)
+  const idleHybrid: SwarmBoardSnapshot = {
+    ...hybrid,
+    members: [
+      makeMember("coordinator", { turnEnded: true }),
+      makeMember("swarm-builder", { killed: true }),
+      { ...hybrid.members.find((m) => m.role === "hub")!, phase: "WAITING", wakeMode: "idle", turnEnded: true },
+      { ...subA, phase: "WAITING", wakeMode: "idle", turnEnded: true },
+      { ...subB, phase: "WAITING", wakeMode: "idle", turnEnded: true },
+    ],
+  };
+  const idleSummary = deriveSummaryFromSnapshot("thr_root", idleHybrid);
+  assert.equal(idleSummary.subthreadCount, 2);
+  assert.equal(idleSummary.active, false);
+});
+
+test("swarm-store tracks docked mode, sidebar active highlight, cached snapshots, and thread switching", () => {
+  setSwarmDocked(false);
+  setSwarmTabShowing("thr_a", false);
+  setSwarmTabShowing("thr_b", false);
+  assert.equal(isSwarmDocked(), false);
+  assert.equal(isSwarmSidebarActive(), false);
+
+  // Activating docked mode highlights sidebar footer immediately
+  setSwarmDocked(true);
+  assert.equal(isSwarmDocked(), true);
+  assert.equal(isSwarmSidebarActive(), true);
+
+  // Caching snapshots allows instant zero-flash thread switching
+  const snapA: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot("conv-a"),
+    exists: true,
+    title: "Swarm A",
+    members: [makeMember("coordinator", { turnEnded: true })],
+  };
+  const snapB: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot("conv-b"),
+    exists: true,
+    title: "Swarm B",
+    members: [makeMember("coordinator", { turnEnded: false })],
+  };
+  recordSwarmSnapshot("thr_a", snapA);
+  recordSwarmSnapshot("thr_b", snapB);
+  assert.equal(getCachedSwarmSnapshot("thr_a")?.title, "Swarm A");
+  assert.equal(getCachedSwarmSnapshot("thr_b")?.title, "Swarm B");
+
+  // Switching between swarm threads follows each thread; non-swarm thread retains last active swarm
+  notifyHostThreadChanged("thr_a");
+  assert.equal(resolveDisplayedSwarmThreadId("thr_a"), "thr_a");
+  notifyHostThreadChanged("thr_plain");
+  assert.equal(resolveDisplayedSwarmThreadId("thr_plain"), "thr_a");
+  notifyHostThreadChanged("thr_b");
+  assert.equal(resolveDisplayedSwarmThreadId("thr_b"), "thr_b");
+
+  // Turning off docked mode dims sidebar only once no swarm tab is actively visible
+  setSwarmTabShowing("thr_b", true);
+  setSwarmDocked(false);
+  assert.equal(isSwarmDocked(), false);
+  assert.equal(isSwarmSidebarActive(), true);
+  setSwarmTabShowing("thr_b", false);
+  assert.equal(isSwarmSidebarActive(), false);
+});
+
+test("computeHiveLayout fits strictly inside side panel width at Fit zoom across cell counts and widths", () => {
+  for (const count of [2, 6, 12, 20]) {
+    const members: SwarmMember[] = [makeMember("coordinator", { turnEnded: false })];
+    const threads = [];
+    for (let i = 1; i <= count; i += 1) {
+      const name = `bee-${i}`;
+      members.push(makeMember(name, { turnEnded: i % 2 === 0 }));
+      threads.push({ id: `t-${i}`, title: `Workstream ${i}`, goal: null, tasks: [name] });
+    }
+    const snap: SwarmBoardSnapshot = {
+      ...emptySwarmBoardSnapshot("39f3d431-154c-4e41-adb9-72f37fe5f737"),
+      exists: true,
+      members,
+      plan: { goalTitle: "Fit Width Check", goalLine: null, tasks: {}, threads },
+    };
+    const cells = buildHiveCells(snap);
+    for (const width of [280, 420, 640, 960, 1280]) {
+      const layout = computeHiveLayout({
+        cells,
+        coordinator: members[0]!,
+        containerWidth: width,
+        zoomScale: 1,
+      });
+      assert.equal(
+        layout.stageW,
+        width,
+        `Expected stageW (${layout.stageW}) === panel width (${width}) at Fit zoom for ${count} cells`,
+      );
+      assert.ok(layout.stageH >= 244, `Expected vertical stageH >= 244, got ${layout.stageH}`);
+    }
+  }
+});
+
+test("computeHiveLinks keeps live active task beams at recency 0..N even after newer historical messages", () => {
+  const nowMs = Date.parse("2026-12-08T18:00:00Z");
+  const members: SwarmMember[] = [
+    makeMember("coordinator", { turnEnded: false }),
+    makeMember("live-worker", { turnEnded: false, activity: "Editing file" }),
+  ];
+  const threads = [{ id: "t-live", title: "Live Task", goal: null, tasks: ["live-worker"] }];
+  const messages: SwarmBoardSnapshot["messages"] = [
+    {
+      seq: 1,
+      agent: "coordinator",
+      text: "@live-worker Build real-time stream",
+      time: null,
+      timeMs: nowMs - 400_000,
+      kind: "brief",
+      channel: null,
+    },
+  ];
+  for (let i = 1; i <= 18; i += 1) {
+    const name = `old-worker-${i}`;
+    members.push(makeMember(name, { killed: true, phase: "KILLED", turnEnded: true }));
+    threads.push({ id: `t-old-${i}`, title: `Old ${i}`, goal: null, tasks: [name] });
+    messages.push({
+      seq: i + 1,
+      agent: name,
+      text: "@coordinator [done] finished earlier",
+      time: null,
+      timeMs: nowMs - 300_000 + i * 1000,
+      kind: null,
+      channel: null,
+    });
+  }
+
+  const snap: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot("39f3d431-154c-4e41-adb9-72f37fe5f737"),
+    exists: true,
+    generatedAtMs: nowMs,
+    members,
+    messages,
+    plan: { goalTitle: "Live Link Priority", goalLine: null, tasks: {}, threads },
+  };
+  const cells = buildHiveCells(snap, { hideArchivedUnplanned: false });
+  const layout = computeHiveLayout({
+    cells,
+    coordinator: members[0]!,
+    containerWidth: 960,
+    zoomScale: 1,
+  });
+  const links = computeHiveLinks(snap, layout.bees, nowMs);
+  const liveLink = links.find((l) => l.from === "coordinator" && l.to === "live-worker");
+  assert.ok(liveLink, "Expected active working task beam not to be crowded out by 18 historical posts");
+  assert.equal(liveLink.active, true);
+  assert.equal(liveLink.recency, 0, "Expected sole active beam to receive recency 0 for badge & ripple");
+});
+
+test("unifyOtherThreadsPanelWidthOverrides clears stale overrides on other threads without touching the active thread or fighting user resize", () => {
+  const backing = new Map<string, string>([
+    ["bb.thread.secondaryPanel.widthPercent", "50"],
+    ["bb.thread.secondaryPanel.widthPercent-thr_active", "36"],
+    ["bb.thread.secondaryPanel.widthPercent-thr_other_a", "64"],
+    ["bb.thread.secondaryPanel.widthPercent-thr_other_b", "42"],
+    ["unrelated.key", "keep"],
+  ]);
+  const mockStorage: Storage = {
+    get length() {
+      return backing.size;
+    },
+    clear() {
+      backing.clear();
+    },
+    getItem(key: string) {
+      return backing.get(key) ?? null;
+    },
+    key(index: number) {
+      return [...backing.keys()][index] ?? null;
+    },
+    removeItem(key: string) {
+      backing.delete(key);
+    },
+    setItem(key: string, value: string) {
+      backing.set(key, value);
+    },
+  };
+
+  // Post-drag sync (promoteActiveOverrideToGlobal: false): NEVER touches active thread or global key
+  const removedAfterDrag = unifyOtherThreadsPanelWidthOverrides("thr_active", {
+    promoteActiveOverrideToGlobal: false,
+    storageOverride: mockStorage,
+  });
+  assert.equal(removedAfterDrag, 2);
+  assert.equal(backing.get("bb.thread.secondaryPanel.widthPercent"), "50");
+  assert.equal(backing.get("bb.thread.secondaryPanel.widthPercent-thr_active"), "36");
+  assert.equal(backing.has("bb.thread.secondaryPanel.widthPercent-thr_other_a"), false);
+  assert.equal(backing.has("bb.thread.secondaryPanel.widthPercent-thr_other_b"), false);
+  assert.equal(backing.get("unrelated.key"), "keep");
+
+  // Dock activation (promoteActiveOverrideToGlobal: true): promotes active thread's current width to global
+  backing.set("bb.thread.secondaryPanel.widthPercent-thr_other_c", "71");
+  const promoted = unifyOtherThreadsPanelWidthOverrides("thr_active", {
+    promoteActiveOverrideToGlobal: true,
+    storageOverride: mockStorage,
+  });
+  assert.equal(promoted, 2);
+  assert.equal(backing.get("bb.thread.secondaryPanel.widthPercent"), "36");
+  assert.equal(backing.get("bb.thread.secondaryPanel.widthPercent-thr_active"), "36");
+  assert.equal(backing.has("bb.thread.secondaryPanel.widthPercent-thr_other_c"), false);
+});
+
+test("CSS hover glow avoids color-mix in drop-shadow, Calm mode pauses without hiding particles or data beams, and harness logos cap at 2", () => {
+  const css = readFileSync(new URL("../bee-sprites.css", import.meta.url), "utf8");
+  const spritesSrc = readFileSync(new URL("../bee-sprites.tsx", import.meta.url), "utf8");
+
+  assert.equal(
+    /drop-shadow\([^)]*color-mix/i.test(css),
+    false,
+    "drop-shadow() must use pure rgba() CSS vars instead of color-mix() to prevent Chromium black hover flash",
+  );
+  assert.match(
+    css,
+    /\.swarm-hive-root\.swarm-hive-calm[\s\S]*?animation-play-state:\s*paused\s*!important;/,
+    "Calm mode must pause animations via animation-play-state: paused",
+  );
+  assert.equal(
+    /\.swarm-hive-root\.swarm-hive-calm\s+\.(?:hv-ln-beam|hv-ln-wait|hive-arrival-ripple)\b/.test(css),
+    false,
+    "Calm mode must leave live data-transfer beams (.hv-ln-beam, .hv-ln-wait, .hive-arrival-ripple) running",
+  );
+  assert.equal(
+    /\.swarm-hive-root\.swarm-hive-calm\s+\.(?:bee-sparks|bee-harness-particles|hive-pollen)\b[\s\S]{0,200}display:\s*none/.test(
+      css,
+    ),
+    false,
+    "Calm mode must not hide sparks, harness logos, or ambient pollen particles",
+  );
+  assert.match(
+    spritesSrc,
+    /\{\[0,\s*1\]\.map\(\(idx\)\s*=>/,
+    "Bumblebees must render 2 staggered harness logo slots (1-2 visible at a time)",
+  );
+});
+
+test("swarm-store disable mode fully shuts off docked/active state and ignores tab-showing until re-enabled", () => {
+  setSwarmDisabled(false);
+  setSwarmDocked(true);
+  setSwarmTabShowing("thr_live", true);
+  assert.equal(isSwarmDisabled(), false);
+  assert.equal(isSwarmDocked(), true);
+  assert.equal(isAnySwarmTabShowing(), true);
+  assert.equal(isSwarmSidebarActive(), true);
+
+  // Turning Swarm Hive OFF immediately clears docked, showing, and footer active flags
+  setSwarmDisabled(true);
+  assert.equal(isSwarmDisabled(), true);
+  assert.equal(isSwarmDocked(), false);
+  assert.equal(isAnySwarmTabShowing(), false);
+  assert.equal(isSwarmSidebarActive(), false);
+
+  // Stale tab-showing reports while disabled must not re-activate the sidebar indicator
+  setSwarmTabShowing("thr_live", true);
+  assert.equal(isAnySwarmTabShowing(), false);
+  assert.equal(isSwarmSidebarActive(), false);
+
+  // Re-enabling via docked toggle brings Swarm Hive cleanly back online
+  setSwarmDocked(true);
+  assert.equal(isSwarmDisabled(), false);
+  assert.equal(isSwarmDocked(), true);
+  assert.equal(isSwarmSidebarActive(), true);
+
+  // Clean up test state
+  setSwarmDocked(false);
+  setSwarmTabShowing("thr_live", false);
+});
+
+test("footer icon uses single outer hexagon matching native stroke weight, link Task pills are removed, and GPU perf guards hold", () => {
+  const iconSvg = readFileSync(new URL("../icons/hive.svg", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../bee-sprites.css", import.meta.url), "utf8");
+  const hiveMapSrc = readFileSync(new URL("../hive-map.tsx", import.meta.url), "utf8");
+  const monitorSrc = readFileSync(new URL("../swarm-monitor.tsx", import.meta.url), "utf8");
+  const uiSrc = readFileSync(new URL("../ui-swarm-board.tsx", import.meta.url), "utf8");
+
+  // Single outer hexagon (no nested inner hexagon / trapezoids) + native Hugeicons 1.5 stroke weight
+  const pathCount = (iconSvg.match(/<path\b/g) ?? []).length;
+  assert.equal(pathCount, 1, `icons/hive.svg must contain exactly 1 outer hexagon <path>, found ${pathCount}`);
+  assert.match(iconSvg, /stroke-width="1\.5"/, "icons/hive.svg must use stroke-width=1.5 to match Provider limits");
+
+  // Footer button uses native BB accent vars without brightness/drop-shadow blast, and avoids .innerHTML scanning
+  assert.equal(/brightness\(1\.18\)/.test(monitorSrc), false, "Footer active style must not blast brightness(1.18)");
+  assert.equal(/\.innerHTML\.includes/.test(monitorSrc), false, "MutationObserver paint must not read .innerHTML");
+
+  // No overlapping Task/done/handoff pill text rendered over cells on communication links
+  assert.equal(/⚡ task|linkBadgeLabel/.test(hiveMapSrc), false, "Link beams must not draw overlapping Task pill labels");
+
+  // High-CPU rendering regressions prevented: zero <feGaussianBlur>, zero animated box-shadow/pollen shimmer, zero resting bee drop-shadow
+  assert.equal(/<feGaussianBlur\b/.test(hiveMapSrc), false, "hive-map.tsx must not use per-frame SVG <feGaussianBlur> filters");
+  assert.equal(/swarm-pollen-shimmer/.test(css), false, "bee-sprites.css must not animate box-shadow/filter via swarm-pollen-shimmer");
+  assert.match(
+    css,
+    /\.swarm-hive-root\s+\.hive-bee-btn\s+\.beewrap\s*\{\s*filter:\s*none;/,
+    "Resting/flying bees must have filter: none to avoid 60fps drop-shadow blur passes across all bees",
+  );
+  assert.match(
+    uiSrc,
+    /if\s*\(disabled\s*\|\|\s*!isVisible\)\s*\{\s*return\s+null;/,
+    "SwarmBoardTab must return null when disabled or hidden to unmount all animations and stop polling",
   );
 });

@@ -21,6 +21,10 @@ export const swarmMemberSchema = z
     inputTokens: z.number().int().nonnegative().nullable().optional(),
     outputTokens: z.number().int().nonnegative().nullable().optional(),
     lastActiveAtMs: z.number().int().nonnegative().nullable().optional(),
+    kind: z.enum(["swarm", "bb-thread"]).optional(),
+    bbThreadId: z.string().nullable().optional(),
+    providerId: z.string().nullable().optional(),
+    displayTitle: z.string().nullable().optional(),
   })
   .strict();
 
@@ -100,6 +104,9 @@ export const swarmBoardSnapshotSchema = z
     totalMessages: z.number().int().nonnegative(),
     truncated: z.boolean(),
     generatedAtMs: z.number().int().nonnegative().optional(),
+    rootThreadId: z.string().nullable().optional(),
+    hasNativeSwarm: z.boolean().optional(),
+    hasSubthreads: z.boolean().optional(),
   })
   .strict();
 
@@ -131,6 +138,9 @@ export type SwarmHostSummary = z.infer<typeof swarmHostSummarySchema>;
 
 export const swarmThreadSummarySchema = swarmHostSummarySchema.extend({
   threadId: z.string(),
+  hasSubthreads: z.boolean().optional(),
+  subthreadCount: z.number().int().nonnegative().optional(),
+  rootThreadId: z.string().nullable().optional(),
 });
 
 export type SwarmThreadSummary = z.infer<typeof swarmThreadSummarySchema>;

@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { experimental_ProviderIcon } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import {
@@ -8,9 +9,12 @@ import {
 } from "@/components/ui/tooltip";
 import {
   beeAccentColor,
+  beeGlowCssVars,
   beeTileStyle,
   PixelBee,
+  type BeeSpecies,
   type BeeVisualState,
+  type HarnessProviderMeta,
 } from "./bee-sprites.js";
 import {
   buildHiveCells,
@@ -24,6 +28,7 @@ import {
   shortModelName,
   sortBeesByPriority,
   type GluedBridge,
+  type HiveCell,
   type HiveCellHoney,
   type HiveCellTone,
   type PositionedBee,
@@ -50,30 +55,34 @@ const POLLEN_SPECS: ReadonlyArray<{
   size: number;
   dur: string;
   del: string;
-  dx: string;
-  dy: string;
+  x1: string;
+  y1: string;
+  x2: string;
+  y2: string;
+  x3: string;
+  y3: string;
   op: number;
 }> = [
-  { left: "6%", top: "22%", size: 4, dur: "7.2s", del: "-1.2s", dx: "18px", dy: "-26px", op: 0.72 },
-  { left: "11%", top: "74%", size: 2, dur: "6.4s", del: "-3.6s", dx: "-14px", dy: "-22px", op: 0.56 },
-  { left: "16%", top: "46%", size: 3, dur: "10.4s", del: "-7.5s", dx: "20px", dy: "-30px", op: 0.48 },
-  { left: "21%", top: "16%", size: 5, dur: "9.8s", del: "-2.3s", dx: "-16px", dy: "-24px", op: 0.62 },
-  { left: "24%", top: "84%", size: 3, dur: "8.3s", del: "-5.1s", dx: "15px", dy: "-28px", op: 0.68 },
-  { left: "29%", top: "34%", size: 5, dur: "11.2s", del: "-4.4s", dx: "22px", dy: "-32px", op: 0.52 },
-  { left: "34%", top: "62%", size: 2, dur: "6.8s", del: "-0.9s", dx: "-12px", dy: "-20px", op: 0.74 },
-  { left: "39%", top: "88%", size: 3, dur: "7.5s", del: "-6.1s", dx: "12px", dy: "-26px", op: 0.64 },
-  { left: "44%", top: "26%", size: 4, dur: "8.9s", del: "-2.8s", dx: "-18px", dy: "-28px", op: 0.58 },
-  { left: "49%", top: "14%", size: 3, dur: "7.9s", del: "-5.3s", dx: "14px", dy: "-24px", op: 0.76 },
-  { left: "54%", top: "71%", size: 2, dur: "6.6s", del: "-1.7s", dx: "-10px", dy: "-22px", op: 0.60 },
-  { left: "58%", top: "42%", size: 4, dur: "11.8s", del: "-8.9s", dx: "24px", dy: "-34px", op: 0.44 },
-  { left: "63%", top: "82%", size: 4, dur: "7.6s", del: "-3.0s", dx: "16px", dy: "-26px", op: 0.70 },
-  { left: "68%", top: "20%", size: 2, dur: "8.7s", del: "-6.4s", dx: "-15px", dy: "-24px", op: 0.54 },
-  { left: "73%", top: "53%", size: 3, dur: "9.3s", del: "-4.2s", dx: "-20px", dy: "-30px", op: 0.66 },
-  { left: "77%", top: "30%", size: 5, dur: "10.9s", del: "-7.1s", dx: "19px", dy: "-28px", op: 0.46 },
-  { left: "82%", top: "68%", size: 4, dur: "8.4s", del: "-1.9s", dx: "14px", dy: "-25px", op: 0.78 },
-  { left: "86%", top: "18%", size: 3, dur: "9.6s", del: "-5.8s", dx: "-16px", dy: "-27px", op: 0.62 },
-  { left: "91%", top: "44%", size: 3, dur: "7.1s", del: "-4.7s", dx: "-12px", dy: "-22px", op: 0.72 },
-  { left: "94%", top: "78%", size: 2, dur: "11.4s", del: "-9.2s", dx: "-22px", dy: "-30px", op: 0.42 },
+  { left: "5%", top: "18%", size: 4, dur: "12.4s", del: "-1.2s", x1: "36px", y1: "-18px", x2: "74px", y2: "12px", x3: "108px", y3: "-24px", op: 0.78 },
+  { left: "9%", top: "68%", size: 2.5, dur: "10.8s", del: "-4.6s", x1: "-22px", y1: "-28px", x2: "16px", y2: "-58px", x3: "48px", y3: "-82px", op: 0.62 },
+  { left: "15%", top: "42%", size: 3.5, dur: "14.6s", del: "-9.1s", x1: "28px", y1: "24px", x2: "64px", y2: "-14px", x3: "92px", y3: "18px", op: 0.58 },
+  { left: "19%", top: "85%", size: 3, dur: "11.5s", del: "-2.9s", x1: "30px", y1: "-34px", x2: "-12px", y2: "-68px", x3: "26px", y3: "-98px", op: 0.72 },
+  { left: "23%", top: "14%", size: 4.5, dur: "15.2s", del: "-6.4s", x1: "42px", y1: "22px", x2: "18px", y2: "56px", x3: "-16px", y3: "78px", op: 0.66 },
+  { left: "28%", top: "54%", size: 2.5, dur: "9.8s", del: "-0.8s", x1: "-32px", y1: "-16px", x2: "-62px", y2: "14px", x3: "-88px", y3: "-18px", op: 0.74 },
+  { left: "34%", top: "30%", size: 4, dur: "13.8s", del: "-5.3s", x1: "24px", y1: "-26px", x2: "62px", y2: "-8px", x3: "84px", y3: "-42px", op: 0.60 },
+  { left: "38%", top: "77%", size: 3, dur: "12.1s", del: "-8.2s", x1: "-26px", y1: "-30px", x2: "14px", y2: "-54px", x3: "-18px", y3: "-86px", op: 0.68 },
+  { left: "44%", top: "16%", size: 3.5, dur: "13.2s", del: "-7.0s", x1: "26px", y1: "28px", x2: "-18px", y2: "52px", x3: "14px", y3: "84px", op: 0.64 },
+  { left: "48%", top: "58%", size: 4, dur: "16.4s", del: "-11.5s", x1: "34px", y1: "-22px", x2: "12px", y2: "-62px", x3: "56px", y3: "-88px", op: 0.56 },
+  { left: "53%", top: "89%", size: 3, dur: "10.6s", del: "-1.9s", x1: "-20px", y1: "-32px", x2: "-48px", y2: "-58px", x3: "-22px", y3: "-92px", op: 0.74 },
+  { left: "58%", top: "33%", size: 2.5, dur: "11.9s", del: "-4.1s", x1: "38px", y1: "14px", x2: "68px", y2: "-20px", x3: "36px", y3: "-52px", op: 0.72 },
+  { left: "63%", top: "73%", size: 4.5, dur: "15.8s", del: "-10.2s", x1: "-36px", y1: "-18px", x2: "-72px", y2: "-42px", x3: "-44px", y3: "-76px", op: 0.54 },
+  { left: "68%", top: "21%", size: 3, dur: "10.4s", del: "-2.2s", x1: "-24px", y1: "-24px", x2: "-52px", y2: "10px", x3: "-80px", y3: "-22px", op: 0.76 },
+  { left: "73%", top: "56%", size: 4, dur: "14.4s", del: "-3.8s", x1: "-34px", y1: "16px", x2: "-12px", y2: "-28px", x3: "-52px", y3: "-58px", op: 0.60 },
+  { left: "78%", top: "84%", size: 3.5, dur: "13.5s", del: "-6.7s", x1: "28px", y1: "-28px", x2: "58px", y2: "-48px", x3: "24px", y3: "-84px", op: 0.66 },
+  { left: "83%", top: "24%", size: 3.5, dur: "12.2s", del: "-1.5s", x1: "-36px", y1: "18px", x2: "-68px", y2: "-12px", x3: "-96px", y3: "22px", op: 0.70 },
+  { left: "87%", top: "48%", size: 2.5, dur: "10.2s", del: "-7.6s", x1: "-24px", y1: "-28px", x2: "-48px", y2: "-54px", x3: "-18px", y3: "-78px", op: 0.74 },
+  { left: "91%", top: "74%", size: 3, dur: "13.9s", del: "-4.9s", x1: "-32px", y1: "-22px", x2: "-66px", y2: "8px", x3: "-94px", y3: "-32px", op: 0.64 },
+  { left: "94%", top: "31%", size: 4, dur: "15.0s", del: "-9.8s", x1: "-40px", y1: "20px", x2: "-76px", y2: "44px", x3: "-104px", y3: "12px", op: 0.56 },
 ];
 
 function beeTooltipText(member: SwarmMember, taskOrSummary?: string): string {
@@ -171,11 +180,7 @@ function curvedLinkGeometry(a: PositionedBee, b: PositionedBee, kind: "beam" | "
   const by = y2 - ty * 9;
   const arrowPath = `M${x2.toFixed(1)} ${y2.toFixed(1)} L${(bx - ty * 3.8).toFixed(1)} ${(by + tx * 3.8).toFixed(1)} L${(bx + ty * 3.8).toFixed(1)} ${(by - tx * 3.8).toFixed(1)} Z`;
 
-  // Exact point at t = 0.5 along quadratic Bezier Q(x1,y1 -> mx,my -> ex,ey)
-  const midX = 0.25 * x1 + 0.5 * mx + 0.25 * ex;
-  const midY = 0.25 * y1 + 0.5 * my + 0.25 * ey;
-
-  return { path, arrowPath, x2, y2, midX, midY };
+  return { path, arrowPath, x2, y2 };
 }
 
 /** Smooth figure-8 / elliptical flight path inside a bustling honeycomb chamber. */
@@ -189,33 +194,101 @@ function cellBuzzPath(cx: number, cy: number, rx: number, ry: number): string {
   return `M${cX} ${cY} C${xR} ${yT} ${xR} ${yB} ${cX} ${cY} C${xL} ${yT} ${xL} ${yB} ${cX} ${cY} Z`;
 }
 
-function linkBadgeLabel(intent: "dispatch" | "done" | "handoff" | "wait", label: string): string {
-  if (intent === "done") return "✓ done";
-  if (intent === "handoff") return "⇄ handoff";
-  return label === "brief" ? "⚡ brief" : "⚡ task";
+export function memberSpeciesAndProvider(
+  member: Pick<SwarmMember, "kind" | "providerId">,
+  providersById?: ReadonlyMap<string, HarnessProviderMeta>,
+): { species: BeeSpecies; harnessProvider: HarnessProviderMeta | null } {
+  const species: BeeSpecies = member.kind === "bb-thread" ? "bumblebee" : "bee";
+  const harnessProvider =
+    member.providerId && providersById ? providersById.get(member.providerId) ?? null : null;
+  return { species, harnessProvider };
+}
+
+export function cellStatusPillLabel(cell: HiveCell): string {
+  const isGlued = cell.groupPartCount > 1;
+  const partSuffix = isGlued ? ` · ${cell.groupPartIndex + 1}/${cell.groupPartCount}` : "";
+
+  if (Boolean(cell.isHubOrchestrator)) {
+    if (cell.tone === "bad" || cell.bees.some((b) => Boolean(b.lastError) && !b.killed)) {
+      return `error${partSuffix}`;
+    }
+    if (
+      cell.bees.some((b) => {
+        const st = resolveBeeState(b);
+        return st === "working" || st === "thinking";
+      })
+    ) {
+      return `active${partSuffix}`;
+    }
+    const allStopped = cell.bees.length > 0 && cell.bees.every((b) => resolveBeeState(b) === "stopped");
+    return `${allStopped ? "archived" : "ready"}${partSuffix}`;
+  }
+
+  if (cell.isObserverOnly) {
+    if (cell.tone === "bad") return `error${partSuffix}`;
+    const allStopped = cell.bees.length > 0 && cell.bees.every((b) => resolveBeeState(b) === "stopped");
+    return `${allStopped ? "done" : "watching"}${partSuffix}`;
+  }
+
+  if (cell.cellSource === "bb-thread") {
+    if (cell.tone === "bad") return `error${partSuffix}`;
+    let activeCount = 0;
+    let liveCount = 0;
+    for (const b of cell.bees) {
+      const st = resolveBeeState(b);
+      if (st === "working" || st === "thinking") activeCount += 1;
+      if (st !== "stopped") liveCount += 1;
+    }
+    if (activeCount > 0) return `${activeCount} active${partSuffix}`;
+    if (liveCount === 0) return `archived${partSuffix}`;
+    const readyLbl = cell.bees.length <= 1 ? "ready" : `${cell.bees.length} ready`;
+    return `${readyLbl}${partSuffix}`;
+  }
+
+  const isFullDone = cell.total > 0 && cell.done >= cell.total && cell.tone !== "bad";
+  if (isGlued) return `${cell.done}/${cell.total}${partSuffix}`;
+  return isFullDone ? `${cell.done}/${cell.total} ✓` : `${cell.done}/${cell.total}`;
 }
 
 export function HiveTeamSection({
   data,
   selectedAgent,
   onSelectAgent,
+  providersById,
+  onOpenSubthread,
 }: {
   data: SwarmBoardSnapshot;
   selectedAgent: string | null;
   onSelectAgent: (agent: string | null) => void;
+  providersById?: ReadonlyMap<string, HarnessProviderMeta>;
+  onOpenSubthread?: (bbThreadId: string) => void;
 }) {
   const [crewFilter, setCrewFilter] = useState<"all" | "active" | "done">("all");
   const digests = useMemo(() => buildMemberDigests(data), [data]);
-  const coordinator = data.members.find((m) => m.role === "coordinator" || m.name === "coordinator");
+  const coordinator =
+    data.members.find((m) => m.role === "coordinator") ??
+    data.members.find((m) => m.name === "coordinator");
 
-  const allWorkers = useMemo(
-    () =>
-      sortBeesByPriority(
-        data.members.filter((m) => m.role !== "coordinator" && m.name !== "coordinator"),
-      ),
-    [data.members],
+  const hubOrchestrators = useMemo(
+    () => data.members.filter((m) => m.role === "hub" && m.name !== coordinator?.name),
+    [data.members, coordinator?.name],
   );
 
+  const orchestrators = useMemo(
+    () => [...(coordinator ? [coordinator] : []), ...hubOrchestrators],
+    [coordinator, hubOrchestrators],
+  );
+
+  const allWorkers = useMemo(() => {
+    const orchestratorNames = new Set(orchestrators.map((m) => m.name));
+    return sortBeesByPriority(
+      data.members.filter(
+        (m) => m.role !== "coordinator" && m.role !== "hub" && !orchestratorNames.has(m.name),
+      ),
+    );
+  }, [data.members, orchestrators]);
+
+  const hasSubthreads = allWorkers.some((w) => w.kind === "bb-thread");
   const activeWorkerCount = useMemo(
     () => allWorkers.filter((w) => resolveBeeState(w) !== "stopped").length,
     [allWorkers],
@@ -227,88 +300,146 @@ export function HiveTeamSection({
     if (crewFilter === "done") return allWorkers.filter((w) => resolveBeeState(w) === "stopped");
     return allWorkers;
   }, [allWorkers, crewFilter]);
+  const ProviderIcon = experimental_ProviderIcon;
 
   return (
     <section className="swarm-hive-root space-y-3">
-      {coordinator && (() => {
-        const st = resolveBeeState(coordinator);
-        const hasErr = Boolean(coordinator.lastError) && !coordinator.killed;
-        const digest = digests.get(coordinator.name);
-        const selected = selectedAgent === coordinator.name;
-        const model = shortModelName(coordinator.model);
-        return (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={() => onSelectAgent(selected ? null : coordinator.name)}
-                className={`flex w-full items-center gap-3 rounded-xl border p-2.5 text-left transition-all ${
-                  selected
-                    ? "border-amber-400/75 bg-amber-500/12 shadow-[0_0_0_1px_rgba(251,191,36,0.28)]"
-                    : "border-amber-500/25 bg-card/90 hover:border-amber-400/50 hover:bg-amber-500/8"
-                }`}
-              >
-                <span
-                  className="relative flex h-[78px] w-[106px] shrink-0 items-center justify-center rounded-xl border border-amber-400/45 shadow-inner"
-                  style={beeTileStyle(coordinator.name, true)}
-                >
-                  <PixelBee
-                    name={coordinator.name}
-                    state={st}
-                    size="queen-md"
-                    isCoordinator
-                    hasError={hasErr}
-                    showSleepZ
-                  />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs font-semibold text-foreground">Queen Coordinator</span>
-                    <Badge
-                      variant="outline"
-                      className={`px-1.5 py-0 text-[10px] font-medium ${statusBadgeClass(st, hasErr)}`}
-                    >
-                      {formatBeeStatusText(coordinator)}
-                    </Badge>
-                    {digest && digest.postCount > 0 && (
-                      <span className="text-[10px] text-muted-foreground">
-                        {digest.postCount} {digest.postCount === 1 ? "post" : "posts"}
-                      </span>
-                    )}
-                  </div>
-                  <p
-                    className={`mt-0.5 truncate text-[11px] ${
-                      (st === "working" || st === "thinking") && coordinator.activity
-                        ? "swarm-shimmer-text font-medium"
-                        : "text-muted-foreground"
+      {orchestrators.length > 0 && (
+        <div
+          className="grid gap-2"
+          style={
+            orchestrators.length > 1
+              ? { gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))" }
+              : undefined
+          }
+        >
+          {orchestrators.map((orch) => {
+            const st = resolveBeeState(orch);
+            const hasErr = Boolean(orch.lastError) && !orch.killed;
+            const digest = digests.get(orch.name);
+            const selected = selectedAgent === orch.name;
+            const model = shortModelName(orch.model);
+            const isHub = orch.role === "hub";
+            const { species: resolvedSpecies, harnessProvider } = memberSpeciesAndProvider(
+              orch,
+              providersById,
+            );
+            const species: BeeSpecies = isHub ? "bumblebee" : resolvedSpecies;
+            const canOpen = Boolean(orch.bbThreadId && onOpenSubthread && (isHub || species === "bumblebee"));
+            return (
+              <Tooltip key={orch.name}>
+                <TooltipTrigger asChild>
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onSelectAgent(selected ? null : orch.name)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelectAgent(selected ? null : orch.name);
+                      }
+                    }}
+                    className={`flex w-full cursor-pointer items-center gap-3 rounded-xl border p-2.5 text-left transition-all ${
+                      selected
+                        ? "border-amber-400/75 bg-amber-500/12 shadow-[0_0_0_1px_rgba(251,191,36,0.28)]"
+                        : "border-amber-500/25 bg-card/90 hover:border-amber-400/50 hover:bg-amber-500/8"
                     }`}
                   >
-                    {digest?.summary ?? "Coordinating swarm tasks"}
-                  </p>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-muted-foreground/85">
-                    {model && <span>{model}</span>}
-                    {typeof coordinator.steps === "number" && (
-                      <>
-                        {model && <span>·</span>}
-                        <span>{coordinator.steps} steps</span>
-                      </>
-                    )}
+                    <span
+                      className="relative flex h-[78px] w-[106px] shrink-0 items-center justify-center rounded-xl border border-amber-400/45 shadow-inner"
+                      style={beeTileStyle(orch.name, true, species)}
+                    >
+                      <PixelBee
+                        name={orch.name}
+                        state={st}
+                        size="queen-md"
+                        isCoordinator
+                        species={species}
+                        harnessProvider={harnessProvider}
+                        hasError={hasErr}
+                        showSleepZ
+                      />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold text-foreground">
+                          {species === "bumblebee" ? "Main Thread Hub" : "Queen Coordinator"}
+                        </span>
+                        <Badge
+                          variant="outline"
+                          className={`px-1.5 py-0 text-[10px] font-medium ${statusBadgeClass(st, hasErr)}`}
+                        >
+                          {formatBeeStatusText(orch)}
+                        </Badge>
+                        {harnessProvider && (
+                          <span className="inline-flex items-center gap-1 rounded border border-border/70 bg-background/50 px-1.5 py-0 text-[9.5px] text-muted-foreground">
+                            <ProviderIcon
+                              providerKind="agent"
+                              provider={harnessProvider}
+                              className="h-2.5 w-2.5"
+                              aria-hidden={true}
+                            />
+                            {harnessProvider.displayName}
+                          </span>
+                        )}
+                        {digest && digest.postCount > 0 && (
+                          <span className="text-[10px] text-muted-foreground">
+                            {digest.postCount} {digest.postCount === 1 ? "post" : "posts"}
+                          </span>
+                        )}
+                        {canOpen && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenSubthread?.(orch.bbThreadId!);
+                            }}
+                            className="ml-auto inline-flex shrink-0 items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-200 hover:bg-amber-500/25"
+                            title="Open thread"
+                          >
+                            <span>Open thread</span>
+                            <span aria-hidden="true">↗</span>
+                          </button>
+                        )}
+                      </div>
+                      <p
+                        className={`mt-0.5 truncate text-[11px] ${
+                          (st === "working" || st === "thinking") && orch.activity
+                            ? "swarm-shimmer-text font-medium"
+                            : "text-muted-foreground"
+                        }`}
+                      >
+                        {digest?.summary ??
+                          (species === "bumblebee"
+                            ? "Main BB thread orchestrator"
+                            : "Coordinating swarm tasks")}
+                      </p>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-muted-foreground/85">
+                        {model && <span>{model}</span>}
+                        {typeof orch.steps === "number" && (
+                          <>
+                            {model && <span>·</span>}
+                            <span>{orch.steps} steps</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              </button>
-            </TooltipTrigger>
-            <TooltipContent className="max-w-xs">
-              {beeTooltipText(coordinator, digest?.summary)}
-            </TooltipContent>
-          </Tooltip>
-        );
-      })()}
+                </TooltipTrigger>
+                <TooltipContent className="max-w-xs">
+                  {beeTooltipText(orch, digest?.summary)}
+                </TooltipContent>
+              </Tooltip>
+            );
+          })}
+        </div>
+      )}
 
       {allWorkers.length > 0 && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-muted-foreground">
-              Worker Bees ({allWorkers.length})
+              {hasSubthreads ? `Bees & Subthreads (${allWorkers.length})` : `Worker Bees (${allWorkers.length})`}
             </span>
             {allWorkers.length > 3 && (
               <div className="flex items-center gap-1 text-[10px]">
@@ -351,15 +482,24 @@ export function HiveTeamSection({
                 const selected = selectedAgent === member.name;
                 const digest = digests.get(member.name);
                 const model = shortModelName(member.model);
-                const accent = beeAccentColor(member.name, false);
+                const { species, harnessProvider } = memberSpeciesAndProvider(member, providersById);
+                const accent = beeAccentColor(member.name, false, species);
+                const canOpen = Boolean(member.kind === "bb-thread" && member.bbThreadId && onOpenSubthread);
 
                 return (
                   <Tooltip key={member.name}>
                     <TooltipTrigger asChild>
-                      <button
-                        type="button"
+                      <div
+                        role="button"
+                        tabIndex={0}
                         onClick={() => onSelectAgent(selected ? null : member.name)}
-                        className={`group flex min-w-0 items-center gap-2.5 rounded-xl border p-2 text-left transition-all ${
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onSelectAgent(selected ? null : member.name);
+                          }
+                        }}
+                        className={`group flex min-w-0 cursor-pointer items-center gap-2.5 rounded-xl border p-2 text-left transition-all ${
                           selected
                             ? "border-amber-400/75 bg-amber-500/12 shadow-[0_0_0_1px_rgba(251,191,36,0.25)]"
                             : "border-border/80 bg-card/80 hover:border-amber-500/40 hover:bg-amber-500/6"
@@ -368,7 +508,7 @@ export function HiveTeamSection({
                         <span
                           className="relative flex h-[44px] w-[52px] shrink-0 items-center justify-center rounded-lg border"
                           style={{
-                            ...beeTileStyle(member.name, false),
+                            ...beeTileStyle(member.name, false, species),
                             borderColor: `color-mix(in srgb, ${accent} 38%, rgba(251,191,36,0.22))`,
                           }}
                         >
@@ -376,6 +516,8 @@ export function HiveTeamSection({
                             name={member.name}
                             state={st}
                             size="md"
+                            species={species}
+                            harnessProvider={harnessProvider}
                             hasError={hasErr}
                             showSleepZ
                           />
@@ -383,17 +525,42 @@ export function HiveTeamSection({
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-1.5">
                             <span className="truncate text-[11.5px] font-semibold text-foreground">
-                              @{member.name}
+                              {species === "bumblebee" ? member.name : `@${member.name}`}
                             </span>
-                            <Badge
-                              variant="outline"
-                              className={`shrink-0 px-1.5 py-0 text-[9.5px] font-medium ${statusBadgeClass(
-                                st,
-                                hasErr,
-                              )}`}
-                            >
-                              {hasErr ? "error" : st === "stopped" ? "done" : st}
-                            </Badge>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {canOpen && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenSubthread?.(member.bbThreadId!);
+                                  }}
+                                  className="rounded border border-amber-500/35 bg-amber-500/10 px-1 py-0 text-[9.5px] font-semibold text-amber-300 hover:bg-amber-500/25"
+                                  title="Open subthread"
+                                >
+                                  ↗
+                                </button>
+                              )}
+                              <Badge
+                                variant="outline"
+                                className={`shrink-0 px-1.5 py-0 text-[9.5px] font-medium ${statusBadgeClass(
+                                  st,
+                                  hasErr,
+                                )}`}
+                              >
+                                {hasErr
+                                  ? "error"
+                                  : species === "bumblebee"
+                                    ? st === "stopped"
+                                      ? "archived"
+                                      : st === "waiting"
+                                        ? "ready"
+                                        : st
+                                    : st === "stopped"
+                                      ? "done"
+                                      : st}
+                              </Badge>
+                            </div>
                           </div>
                           <p
                             className={`mt-0.5 truncate text-[10.5px] ${
@@ -404,7 +571,15 @@ export function HiveTeamSection({
                           >
                             {digest?.summary ?? formatBeeStatusText(member)}
                           </p>
-                          <div className="mt-0.5 flex items-center gap-1.5 truncate text-[9.5px] text-muted-foreground/80">
+                          <div className="mt-0.5 flex items-center gap-1 truncate text-[9.5px] text-muted-foreground/80">
+                            {harnessProvider && (
+                              <ProviderIcon
+                                providerKind="agent"
+                                provider={harnessProvider}
+                                className="h-2.5 w-2.5 shrink-0"
+                                aria-hidden={true}
+                              />
+                            )}
                             {model && <span className="truncate">{model}</span>}
                             {typeof member.steps === "number" && (
                               <span className="shrink-0">· {member.steps}s</span>
@@ -414,7 +589,7 @@ export function HiveTeamSection({
                             )}
                           </div>
                         </div>
-                      </button>
+                      </div>
                     </TooltipTrigger>
                     <TooltipContent className="max-w-xs">
                       {beeTooltipText(member, digest?.summary)}
@@ -512,7 +687,7 @@ function svgArcPath(cx: number, cy: number, r: number, startDeg: number, endDeg:
  * Deterministic thematic surface pattern rendered cleanly inside empty hexes and active chambers.
  * `"honeycomb"` renders nothing so the default Golden Honeycomb wax remains untouched.
  */
-function HexSurfaceTexture({
+const HexSurfaceTexture = memo(function HexSurfaceTexture({
   pattern,
   cx,
   cy,
@@ -819,7 +994,7 @@ function HexSurfaceTexture({
       />
     </g>
   );
-}
+});
 
 /**
  * True Top-Down 3D Concave Hexagonal Well + Capillary Meniscus Honey Fill (level 0..7):
@@ -830,7 +1005,7 @@ function HexSurfaceTexture({
  *   sharp corners via surface tension (capillary meniscus, Lvl 2..7) as rich translucent amber
  *   — never a bright convex dome.
  */
-function HoneyChamberFill({
+const HoneyChamberFill = memo(function HoneyChamberFill({
   svgUid,
   cx,
   cy,
@@ -851,50 +1026,34 @@ function HoneyChamberFill({
   const floorR = innerR * 0.56;
   const halfH = HEX_K * innerR;
   const lvl = honey.level;
+  const dryFactor = lvl === 0 ? 1 : lvl === 1 ? 0.56 : Math.max(0.08, 0.36 - lvl * 0.04);
 
   const outerPts = hexVertices(cx, cy, innerR);
   const floorPts = hexVertices(cx, cy, floorR);
-  const honeyDark = activeCells.honeyDripStops[0];
-  const honeyDeep = mixSvgColor(activeCells.honeyCore, activeCells.honeyMid, 0.58);
-  const honeyWarm = activeCells.honeyDripStops[1];
+  const honeyDeep = mixSvgColor(activeCells.honeyCore, activeCells.honeyMid, 0.52);
   const honeyBright = activeCells.honeyDripStops[2];
-  const honeyRim = activeCells.honeyFullEdge;
   const honeySpec = activeCells.centerGlow;
 
-  // True CONCAVE lighting for 6 descending inner walls (Preset P1 · lines75):
-  // Upper-left inner walls (k=3,4) lie in cast shadow; lower-right inner walls (k=0,1) catch soft light.
+  // Symmetric upper wall shading (matching 2 o'clock) + gentle lower-right warm reflection:
   const wallFacets: ReadonlyArray<{ fill: string; opacity: number }> = [
-    { fill: isQueen ? "#C69A4C" : "#AB884F", opacity: isQueen ? 0.135 : 0.105 }, // k=0: lower-right (catches light)
-    { fill: isQueen ? "#AE8642" : "#937544", opacity: isQueen ? 0.098 : 0.075 }, // k=1: bottom (soft light)
-    { fill: "#0A0704", opacity: 0.165 }, // k=2: lower-left (mid-shadow)
-    { fill: "#050402", opacity: 0.36 }, // k=3: upper-left (deepest cast shadow)
-    { fill: "#070503", opacity: 0.3 }, // k=4: top (cast shadow)
-    { fill: "#0A0704", opacity: 0.135 }, // k=5: upper-right (mid-shadow)
+    { fill: isQueen ? "#C69A4C" : "#AB884F", opacity: (isQueen ? 0.125 : 0.098) * dryFactor },
+    { fill: isQueen ? "#AE8642" : "#937544", opacity: (isQueen ? 0.095 : 0.075) * dryFactor },
+    { fill: "#0A0704", opacity: 0.11 * dryFactor },
+    { fill: "#0A0704", opacity: 0.125 * dryFactor },
+    { fill: "#0A0704", opacity: 0.125 * dryFactor },
+    { fill: "#0A0704", opacity: 0.125 * dryFactor },
   ];
 
   const honeyR = lvl >= 2 ? innerR * (HONEY_RADIUS_FRACS[lvl] ?? 0) : 0;
   const honeyPts = lvl >= 2 ? hexVertices(cx, cy, honeyR) : null;
-  const poolOpacity = isQueen
-    ? Math.min(0.92, (0.64 + lvl * 0.036) * 1.03)
-    : Math.min(0.92, (0.62 + lvl * 0.036) * 1.03);
-
-  // Submerged slanted wall refraction tones inside the concave honey meniscus (P1 · honey103 · lines75)
-  const submergedFacets: ReadonlyArray<{ fill: string; opacity: number }> = [
-    { fill: honeyWarm, opacity: lvl >= 6 ? 0.288 : 0.206 }, // k=0 lower-right (backlit slope)
-    { fill: honeyDeep, opacity: lvl >= 6 ? 0.227 : 0.155 }, // k=1 bottom (soft warm slope)
-    { fill: honeyDark, opacity: 0.155 }, // k=2 lower-left
-    { fill: "#160802", opacity: 0.225 }, // k=3 upper-left (rim cast shadow into honey)
-    { fill: "#1F0C03", opacity: 0.188 }, // k=4 top (rim cast shadow into honey)
-    { fill: honeyDark, opacity: 0.134 }, // k=5 upper-right
-  ];
-
-  // Capillary surface-tension climb pulls liquid noticeably further into the 6 inner hex corners
-  const capClimb = lvl >= 2 ? Math.min(innerR - honeyR, innerR * (lvl >= 6 ? 0.05 : 0.085)) : 0;
-  const capR = lvl >= 2 ? Math.min(innerR - 0.5, honeyR + capClimb) : 0;
+  const poolOpacity = Math.min(0.95, 0.74 + lvl * 0.03);
+  const subDepthScale = Math.max(0.45, 1.08 - lvl * 0.085);
+  const subMidTone = mixSvgColor(activeCells.honeyEdge, "#241103", 0.35);
+  const subShadeTone = mixSvgColor(activeCells.honeyEdge, "#1A0B02", 0.42);
 
   return (
     <g className="pointer-events-none" aria-hidden="true">
-      {/* 1. Always-visible 3D concave hexagonal cup: 6 receding wax walls */}
+      {/* 1. Always-visible 3D concave hexagonal cup: 6 receding wax walls (fading smoothly under honey) */}
       {wallFacets.map((facet, k) => {
         const next = (k + 1) % 6;
         return (
@@ -907,27 +1066,24 @@ function HoneyChamberFill({
         );
       })}
 
-      {/* Concave center ambient occlusion pulling the floor visually inward */}
-      <path d={hexPath(cx, cy, innerR, 0)} fill={`url(#${svgUid}-wax-depth)`} opacity={0.55} />
-
-      {/* Recessed deep floor hex (warm luminous pocket behind bees) */}
+      {/* Dark recessed empty wax pocket (dominant at lvl 0, fades away under luminous honey) */}
+      <path d={hexPath(cx, cy, innerR, 0)} fill={`url(#${svgUid}-wax-depth)`} opacity={0.58 * dryFactor} />
       <path
         d={hexPath(cx, cy, floorR, 0)}
-        fill="#1D1308"
-        fillOpacity={0.22}
-        stroke="rgba(235, 196, 128, 0.16)"
+        fill="#140D05"
+        fillOpacity={0.34 * dryFactor}
+        stroke="rgba(235, 196, 128, 0.14)"
+        strokeOpacity={dryFactor}
         strokeWidth={0.75}
       />
 
-      {/* 6 recessed inner corner creases descending from outer rim to deep floor */}
+      {/* Recessed inner corner creases (subtle, fades cleanly under honey) */}
       {outerPts.map((op, k) => {
         const fp = floorPts[k]!;
         const stroke =
           k === 0 || k === 1
-            ? "rgba(232, 190, 115, 0.165)"
-            : k === 3 || k === 4
-              ? "rgba(0, 0, 0, 0.315)"
-              : "rgba(170, 136, 80, 0.09)";
+            ? "rgba(232, 190, 115, 0.12)"
+            : "rgba(170, 136, 80, 0.08)";
         return (
           <line
             key={`ridge-${k}`}
@@ -936,170 +1092,112 @@ function HoneyChamberFill({
             x2={fp[0].toFixed(1)}
             y2={fp[1].toFixed(1)}
             stroke={stroke}
-            strokeWidth={0.85}
+            strokeOpacity={dryFactor}
+            strokeWidth={0.8}
           />
         );
       })}
 
-      {/* 2. Level 1: restrained wet amber nectar film in the floor perimeter + 6 corner capillary beads */}
+      {/* 2. Level 1: glowing golden nectar pool in the deepest center + tiny corner droplets */}
       {lvl === 1 && (
         <g>
           <path
-            d={hexPath(cx, cy, floorR, 0)}
+            d={hexPath(cx, cy, floorR * 1.06, 0)}
             fill={`url(#${svgUid}-honey-glaze)`}
-            fillOpacity={0.67}
-            stroke={honeyWarm}
-            strokeOpacity={0.49}
-            strokeWidth={1.0}
-            strokeLinejoin="round"
+            fillOpacity={0.82}
           />
           {floorPts.map((fp, k) => {
-            const bead = lerpPt(fp, outerPts[k]!, 0.1);
-            const dropR = Math.max(1.5, innerR * 0.036);
+            const bead = lerpPt(fp, outerPts[k]!, 0.08);
+            const dropR = Math.max(1.4, innerR * 0.03);
             const lit = k === 0 || k === 1;
             return (
-              <g key={`bead-${k}`}>
-                <circle
-                  cx={bead[0].toFixed(1)}
-                  cy={bead[1].toFixed(1)}
-                  r={dropR.toFixed(1)}
-                  fill={lit ? honeyWarm : honeyDeep}
-                  fillOpacity={0.77}
-                />
-                {lit && (
-                  <circle
-                    cx={(bead[0] + dropR * 0.18).toFixed(1)}
-                    cy={(bead[1] + dropR * 0.18).toFixed(1)}
-                    r={(dropR * 0.42).toFixed(1)}
-                    fill={honeyRim}
-                    fillOpacity={0.68}
-                  />
-                )}
-              </g>
+              <circle
+                key={`bead-${k}`}
+                cx={bead[0].toFixed(1)}
+                cy={bead[1].toFixed(1)}
+                r={dropR.toFixed(1)}
+                fill={lit ? honeyBright : honeyDeep}
+                fillOpacity={lit ? 0.65 : 0.45}
+              />
             );
           })}
         </g>
       )}
 
-      {/* 3. Levels 2..7: translucent concave capillary honey climbing UP the 6 inner walls */}
+      {/* 3. Levels 2..7: luminous honey deepest/richest in center, recessed shadow hugging the outer walls */}
       {lvl >= 2 && honeyPts && (
         <g>
-          {/* Concave amber bowl: darkest depressed center -> richer translucent honey curving up the walls */}
           <path
             d={hexPath(cx, cy, honeyR, 0)}
             fill={`url(#${svgUid}-${lvl >= 7 ? "honey-well-full" : "honey-well"})`}
             fillOpacity={poolOpacity}
           />
 
-          {/* 6 submerged slanted wall facets showing translucent honey depth along the climbing walls */}
-          {submergedFacets.map((sf, k) => {
+          {/* Balanced subtle translucent wall depth across all 6 submerged inner facets */}
+          {[0, 1, 2, 3, 4, 5].map((k) => {
             const next = (k + 1) % 6;
+            const isLit = k === 0 || k === 1;
+            const isMid = k === 2 || k === 5;
+            const fill = isLit ? honeyBright : isMid ? subMidTone : subShadeTone;
+            const opacity = Number(((isLit ? 0.125 : isMid ? 0.145 : 0.165) * subDepthScale).toFixed(3));
             return (
               <path
-                key={`sub-${k}`}
+                key={`sub-facet-${k}`}
                 d={quadPath(honeyPts[k]!, honeyPts[next]!, floorPts[next]!, floorPts[k]!)}
-                fill={sf.fill}
-                fillOpacity={sf.opacity}
+                fill={fill}
+                fillOpacity={opacity}
               />
             );
           })}
 
-          {/* Refracted submerged corner seams beneath the meniscus */}
+          {/* Subtle translucent submerged hex floor outline & inner corner creases */}
+          <path
+            d={hexPath(cx, cy, floorR, 0)}
+            fill="none"
+            stroke={honeyDeep}
+            strokeOpacity={Number((0.14 * subDepthScale).toFixed(3))}
+            strokeWidth={0.75}
+          />
           {honeyPts.map((hp, k) => {
             const fp = floorPts[k]!;
-            const lit = k === 0 || k === 1;
             return (
               <line
                 key={`sub-ridge-${k}`}
-                x1={fp[0].toFixed(1)}
-                y1={fp[1].toFixed(1)}
-                x2={hp[0].toFixed(1)}
-                y2={hp[1].toFixed(1)}
-                stroke={lit ? honeyRim : "#180A02"}
-                strokeOpacity={lit ? 0.2 : 0.32}
-                strokeWidth={0.8}
+                x1={hp[0].toFixed(1)}
+                y1={hp[1].toFixed(1)}
+                x2={fp[0].toFixed(1)}
+                y2={fp[1].toFixed(1)}
+                stroke={k === 0 || k === 1 ? honeyBright : honeyDeep}
+                strokeOpacity={Number((0.125 * subDepthScale).toFixed(3))}
+                strokeWidth={0.75}
               />
             );
           })}
 
-          {/* 6 capillary surface-tension corner fillets climbing higher into each sharp 120° hex corner */}
-          {honeyPts.map((currPt, k) => {
-            const prevPt = honeyPts[(k + 5) % 6]!;
-            const nextPt = honeyPts[(k + 1) % 6]!;
-            const aPt = lerpPt(currPt, prevPt, 0.26);
-            const bPt = lerpPt(currPt, nextPt, 0.26);
-            const tipPt = polarPt(cx, cy, capR, k * 60);
-            const lit = k === 0 || k === 1;
-            const side = k === 2 || k === 5;
-            const filletPath =
-              `M${aPt[0].toFixed(1)} ${aPt[1].toFixed(1)} ` +
-              `Q${currPt[0].toFixed(1)} ${currPt[1].toFixed(1)} ${tipPt[0].toFixed(1)} ${tipPt[1].toFixed(1)} ` +
-              `Q${currPt[0].toFixed(1)} ${currPt[1].toFixed(1)} ${bPt[0].toFixed(1)} ${bPt[1].toFixed(1)} Z`;
+          {/* Concave inset rim shadow pulling the liquid bowl inward symmetrically */}
+          <path
+            d={hexPath(cx, cy, honeyR, 0)}
+            fill={`url(#${svgUid}-honey-inset-shadow)`}
+          />
+
+          {/* Subtle wet curved gloss highlight hugging only the sunlit lower-right inner meniscus */}
+          {[0, 1].map((k) => {
+            const p0 = lerpPt(honeyPts[k]!, [cx, cy], 0.05);
+            const p1 = lerpPt(honeyPts[(k + 1) % 6]!, [cx, cy], 0.05);
+            const mid = lerpPt(p0, p1, 0.5);
+            const seg = `M${lerpPt(p0, mid, 0.18)[0].toFixed(1)} ${lerpPt(p0, mid, 0.18)[1].toFixed(1)} L${lerpPt(mid, p1, 0.82)[0].toFixed(1)} ${lerpPt(mid, p1, 0.82)[1].toFixed(1)}`;
             return (
               <path
-                key={`fillet-${k}`}
-                d={filletPath}
-                fill={lit ? honeyBright : side ? honeyWarm : honeyDeep}
-                fillOpacity={lit ? 0.58 : 0.45}
+                key={`gloss-${k}`}
+                d={seg}
+                fill="none"
+                stroke={k === 0 ? honeySpec : honeyBright}
+                strokeOpacity={lvl >= 5 ? 0.32 : 0.20}
+                strokeWidth={k === 0 ? 1.05 : 0.8}
+                strokeLinecap="round"
               />
             );
           })}
-
-          {/* Concave meniscus contact rim clinging to the 6 walls */}
-          {honeyPts.map((p0, k) => {
-            const p1 = honeyPts[(k + 1) % 6]!;
-            const isLit = k === 0 || k === 1;
-            const isShadow = k === 3 || k === 4;
-            const seg = `M${p0[0].toFixed(1)} ${p0[1].toFixed(1)} L${p1[0].toFixed(1)} ${p1[1].toFixed(1)}`;
-            return (
-              <g key={`meniscus-${k}`}>
-                {isShadow && (
-                  <path
-                    d={seg}
-                    fill="none"
-                    stroke="#0A0401"
-                    strokeOpacity={0.27}
-                    strokeWidth={1.8}
-                    strokeLinecap="round"
-                  />
-                )}
-                {isLit && (
-                  <path
-                    d={seg}
-                    fill="none"
-                    stroke={honeyWarm}
-                    strokeOpacity={lvl >= 6 ? 0.34 : 0.22}
-                    strokeWidth={lvl >= 5 ? 2.4 : 1.8}
-                    strokeLinecap="round"
-                  />
-                )}
-                <path
-                  d={seg}
-                  fill="none"
-                  stroke={isLit ? honeyRim : isShadow ? honeyDeep : honeyWarm}
-                  strokeOpacity={isLit ? 0.74 : 0.49}
-                  strokeWidth={isLit ? 1.35 : 0.95}
-                  strokeLinecap="round"
-                />
-                {k === 0 && lvl >= 5 && (
-                  <path
-                    d={seg}
-                    fill="none"
-                    stroke={honeySpec}
-                    strokeOpacity={lvl >= 7 ? 0.4 : 0.24}
-                    strokeWidth={0.7}
-                    strokeLinecap="round"
-                  />
-                )}
-              </g>
-            );
-          })}
-
-          {/* Deep concave center depression shadow: locks in sunken 3D well & keeps bees crisp */}
-          <path
-            d={hexPath(cx, cy, honeyR * 0.74, 0)}
-            fill={`url(#${svgUid}-honey-concave-dip)`}
-          />
         </g>
       )}
 
@@ -1124,7 +1222,7 @@ function HoneyChamberFill({
       )}
     </g>
   );
-}
+});
 
 function viscousDripPaths(
   x: number,
@@ -1156,155 +1254,299 @@ function viscousDripPaths(
   };
 }
 
+function seamRunGeometry(
+  start: Pt2D,
+  dirX: number,
+  dirY: number,
+  len: number,
+  baseHalfW: number,
+  bulbR: number,
+) {
+  const px = -dirY;
+  const py = dirX;
+  const neckW = bulbR * 0.48;
+  const pMidX = start[0] + dirX * len * 0.52;
+  const pMidY = start[1] + dirY * len * 0.52;
+  const pEndX = start[0] + dirX * len;
+  const pEndY = start[1] + dirY * len;
+
+  const sL = [start[0] + px * baseHalfW, start[1] + py * baseHalfW] as const;
+  const sR = [start[0] - px * baseHalfW, start[1] - py * baseHalfW] as const;
+  const mL = [pMidX + px * neckW, pMidY + py * neckW] as const;
+  const mR = [pMidX - px * neckW, pMidY - py * neckW] as const;
+  const bL = [pEndX + px * bulbR, pEndY + py * bulbR] as const;
+  const bR = [pEndX - px * bulbR, pEndY - py * bulbR] as const;
+  const tip = [pEndX + dirX * bulbR * 1.15, pEndY + dirY * bulbR * 1.15] as const;
+
+  const path =
+    `M${sL[0].toFixed(1)} ${sL[1].toFixed(1)} ` +
+    `C${mL[0].toFixed(1)} ${mL[1].toFixed(1)} ${bL[0].toFixed(1)} ${bL[1].toFixed(1)} ${tip[0].toFixed(1)} ${tip[1].toFixed(1)} ` +
+    `C${bR[0].toFixed(1)} ${bR[1].toFixed(1)} ${mR[0].toFixed(1)} ${mR[1].toFixed(1)} ${sR[0].toFixed(1)} ${sR[1].toFixed(1)} Z`;
+
+  return {
+    path,
+    glintX: pEndX - px * bulbR * 0.25,
+    glintY: pEndY - py * bulbR * 0.25,
+    glintR: Math.max(0.6, bulbR * 0.32),
+  };
+}
+
+function buildWavyBottomHoneyLipPath(v2: Pt2D, v1: Pt2D, u: number, r1: number, r2: number, r3: number): string {
+  const anchors: Array<{ pt: Pt2D; dy: number }> = [
+    { pt: v2, dy: 0 },
+    { pt: lerpPt(v2, v1, 0.24), dy: (2.6 + r1 * 0.4) * u },
+    { pt: lerpPt(v2, v1, 0.37), dy: 1.5 * u },
+    { pt: lerpPt(v2, v1, 0.5), dy: (3.2 + r2 * 0.4) * u },
+    { pt: lerpPt(v2, v1, 0.63), dy: 1.5 * u },
+    { pt: lerpPt(v2, v1, 0.76), dy: (2.6 + r3 * 0.4) * u },
+    { pt: v1, dy: 0 },
+  ];
+  let d = `M${anchors[0]!.pt[0].toFixed(1)} ${anchors[0]!.pt[1].toFixed(1)}`;
+  for (let i = 0; i < anchors.length - 1; i += 1) {
+    const a = anchors[i]!;
+    const b = anchors[i + 1]!;
+    const ax = a.pt[0];
+    const ay = a.pt[1] + a.dy;
+    const bx = b.pt[0];
+    const by = b.pt[1] + b.dy;
+    const c1x = ax + (bx - ax) * 0.45;
+    const c2x = ax + (bx - ax) * 0.55;
+    d += ` C${c1x.toFixed(1)} ${ay.toFixed(1)} ${c2x.toFixed(1)} ${by.toFixed(1)} ${bx.toFixed(1)} ${by.toFixed(1)}`;
+  }
+  const topY = v1[1] - 0.8 * u;
+  return `${d} L${v1[0].toFixed(1)} ${topY.toFixed(1)} L${v2[0].toFixed(1)} ${topY.toFixed(1)} Z`;
+}
+
 /**
- * Gravity Honey Overflow rendered OUTSIDE the inner chamber clip on brimming (`Lvl 7`) cells:
- * molten gold lip hugging the lower-diagonal & bottom seams (`0° -> 60° -> 120° -> 180°`) plus
- * 3 sleek viscous teardrops oozing downward by gravity with crisp `#FEF9C3` specular highlights.
+ * Symmetric Perimeter + Gravity Honey Overflow rendered in a dedicated overlay layer on brimming (`Lvl 7`) cells:
+ * honey spreads evenly around all 6 Voronoi inter-cell grooves (`v0..v5`), wicks outward into upper/side seams,
+ * streams farthest down gravity-fed lower seams (`60°` & `120°`), and hangs in 3 balanced bottom teardrops.
  */
-function HoneyOverflowDrips({
+const HoneyOverflowDrips = memo(function HoneyOverflowDrips({
   svgUid,
   cx,
   cy,
   R,
+  gap = 6,
+  seed = "cell",
   activeCells = GOLDEN_HONEYCOMB_SKIN.activeCells,
+  layer = "both",
 }: {
   svgUid: string;
   cx: number;
   cy: number;
   R: number;
+  gap?: number;
+  seed?: string;
   activeCells?: HiveSkinActiveCells;
+  layer?: "static" | "drops" | "both";
 }) {
-  if (R < 54) return null;
+  if (R < 52) return null;
+  const rand = makeSeededRand(`overflow:${seed}`);
   const dripStroke = activeCells.honeyDripStops[0];
-  const dripRimStroke = activeCells.honeyCore;
   const dripSheen = activeCells.centerGlow;
-  const u = Math.min(1.22, Math.max(0.62, R / 96));
-  const verts = hexVertices(cx, cy, R);
+  const u = Math.min(1.26, Math.max(0.62, R / 94));
+  const trenchR = R + gap * 0.5;
+  const verts = hexVertices(cx, cy, trenchR);
   const v0 = verts[0]!; // 0° right
-  const v1 = verts[1]!; // 60° bottom-right
-  const v2 = verts[2]!; // 120° bottom-left
+  const v1 = verts[1]!; // 60° lower-right triple junction
+  const v2 = verts[2]!; // 120° lower-left triple junction
   const v3 = verts[3]!; // 180° left
+  const v4 = verts[4]!; // 240° upper-left triple junction
+  const v5 = verts[5]!; // 300° upper-right triple junction
 
-  const dR = lerpPt(v0, v1, 0.42);
-  const dL = lerpPt(v3, v2, 0.42);
-  const overflowRim =
-    `M${dR[0].toFixed(1)} ${dR[1].toFixed(1)} ` +
-    `L${v1[0].toFixed(1)} ${v1[1].toFixed(1)} ` +
+  const flankL = lerpPt(v3, v4, 0.52);
+  const flankR = lerpPt(v0, v5, 0.52);
+  const overflowArc =
+    `M${flankL[0].toFixed(1)} ${flankL[1].toFixed(1)} ` +
+    `L${v3[0].toFixed(1)} ${v3[1].toFixed(1)} ` +
     `L${v2[0].toFixed(1)} ${v2[1].toFixed(1)} ` +
-    `L${dL[0].toFixed(1)} ${dL[1].toFixed(1)}`;
+    `L${v1[0].toFixed(1)} ${v1[1].toFixed(1)} ` +
+    `L${v0[0].toFixed(1)} ${v0[1].toFixed(1)} ` +
+    `L${flankR[0].toFixed(1)} ${flankR[1].toFixed(1)}`;
 
-  const innerSheenY = v1[1] - 0.7 * u;
-  const bottomSheen =
-    `M${(v2[0] + 4 * u).toFixed(1)} ${innerSheenY.toFixed(1)} ` +
-    `L${(v1[0] - 4 * u).toFixed(1)} ${innerSheenY.toFixed(1)}`;
+  // Symmetric outward inter-cell seam spreads (capillary upper -> horizontal sides -> gravity downward)
+  const upperWickL = seamRunGeometry(v4, -0.5, -HEX_K, R * 0.09, 1.45 * u, 1.2 * u);
+  const upperWickR = seamRunGeometry(v5, 0.5, -HEX_K, R * 0.09, 1.45 * u, 1.2 * u);
 
-  // 3 sleek gravity teardrops anchored flush along the bottom lip near 120°, center, and 60°
-  const pLeft = lerpPt(v2, v1, 0.11);
-  const pMid = lerpPt(v2, v1, 0.56);
-  const pRight = lerpPt(v1, v2, 0.11);
+  const jitterA = (rand() - 0.5) * 0.02;
+  const sideLen = R * (0.2 + jitterA);
+  const sideSeamL = seamRunGeometry(v3, -1, 0, sideLen, 2.0 * u, 1.85 * u);
+  const sideSeamR = seamRunGeometry(v0, 1, 0, sideLen, 2.0 * u, 1.85 * u);
+
+  const jitterB = (rand() - 0.5) * 0.025;
+  const downLen = R * (0.3 + jitterB);
+  const downSeamL = seamRunGeometry(v2, -0.5, HEX_K, downLen, 2.45 * u, 2.3 * u);
+  const downSeamR = seamRunGeometry(v1, 0.5, HEX_K, downLen, 2.45 * u, 2.3 * u);
+
+  const waveLipPath = buildWavyBottomHoneyLipPath(v2, v1, u, rand(), rand(), rand());
+
+  const pLeft = lerpPt(v2, v1, 0.24);
+  const pMid = lerpPt(v2, v1, 0.5);
+  const pRight = lerpPt(v2, v1, 0.76);
+  const flankLenBase = 7.8 + rand() * 0.6;
   const drips = [
     {
-      ...viscousDripPaths(pLeft[0], pLeft[1] - 0.4, 3.6 * u, 1.15 * u, 2.25 * u, 10.2 * u),
+      ...viscousDripPaths(
+        pLeft[0],
+        pLeft[1] + 0.8 * u,
+        3.4 * u,
+        1.18 * u,
+        2.15 * u,
+        (flankLenBase + rand() * 0.4) * u,
+      ),
       cls: "hive-drip-alt",
     },
     {
-      ...viscousDripPaths(pMid[0], pMid[1] - 0.4, 4.3 * u, 1.4 * u, 2.75 * u, 13.4 * u),
+      ...viscousDripPaths(
+        pMid[0],
+        pMid[1] + 0.8 * u,
+        4.2 * u,
+        1.45 * u,
+        2.65 * u,
+        (10.8 + rand() * 1.4) * u,
+      ),
       cls: "hive-drip",
     },
     {
-      ...viscousDripPaths(pRight[0], pRight[1] - 0.4, 3.2 * u, 1.05 * u, 2.0 * u, 8.6 * u),
+      ...viscousDripPaths(
+        pRight[0],
+        pRight[1] + 0.8 * u,
+        3.4 * u,
+        1.18 * u,
+        2.15 * u,
+        (flankLenBase + rand() * 0.4) * u,
+      ),
       cls: "hive-drip-alt",
     },
   ];
 
-  // Small glistening amber beads clinging along the lower-diagonal seams (0°->60° & 120°->180°)
-  const diagRight = lerpPt(v1, v0, 0.22);
-  const diagLeft = lerpPt(v2, v3, 0.22);
+  const mainSeams = [sideSeamL, sideSeamR, downSeamL, downSeamR];
+  const renderStatic = layer !== "drops";
+  const renderDrops = layer !== "static";
 
   return (
     <g className="pointer-events-none" aria-hidden="true">
-      {/* Molten gold overflow rim hugging bottom & lower-diagonal wax lip */}
-      <path
-        d={overflowRim}
-        fill="none"
-        stroke={dripRimStroke}
-        strokeOpacity={0.72}
-        strokeWidth={(3.6 * u).toFixed(1)}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d={overflowRim}
-        fill="none"
-        stroke={`url(#${svgUid}-drip-gold)`}
-        strokeWidth={(2.3 * u).toFixed(1)}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d={bottomSheen}
-        fill="none"
-        stroke={dripSheen}
-        strokeOpacity={0.5}
-        strokeWidth={(0.8 * u).toFixed(1)}
-        strokeLinecap="round"
-      />
-
-      {/* Lower-diagonal clinging honey beads */}
-      {[diagLeft, diagRight].map((pt, idx) => (
-        <g key={`diag-${idx}`}>
-          <ellipse
-            cx={pt[0].toFixed(1)}
-            cy={(pt[1] + 1.1 * u).toFixed(1)}
-            rx={(1.5 * u).toFixed(1)}
-            ry={(2.1 * u).toFixed(1)}
-            fill={`url(#${svgUid}-drip-gold)`}
+      {renderStatic && (
+        <>
+          {/* Subtle continuous honey glaze around the entire hex groove */}
+          <path
+            d={hexPath(cx, cy, trenchR, 0)}
+            fill="none"
             stroke={dripStroke}
             strokeOpacity={0.62}
-            strokeWidth={0.6}
-          />
-          <circle
-            cx={(pt[0] - 0.45 * u).toFixed(1)}
-            cy={(pt[1] + 0.65 * u).toFixed(1)}
-            r={(0.5 * u).toFixed(1)}
-            fill={dripSheen}
-            fillOpacity={0.72}
-          />
-        </g>
-      ))}
-
-      {/* 3 sleek gravity teardrops oozing downward */}
-      {drips.map((d, idx) => (
-        <g key={`drip-${idx}`} className={d.cls}>
-          <path
-            d={d.body}
-            fill={`url(#${svgUid}-drip-gold)`}
-            stroke={dripStroke}
-            strokeOpacity={0.65}
-            strokeWidth={0.7}
+            strokeWidth={(2.2 * u).toFixed(1)}
             strokeLinejoin="round"
           />
           <path
-            d={d.neckLine}
+            d={hexPath(cx, cy, trenchR, 0)}
             fill="none"
-            stroke={dripSheen}
-            strokeOpacity={0.42}
-            strokeWidth={(0.6 * u).toFixed(1)}
+            stroke={`url(#${svgUid}-drip-gold)`}
+            strokeOpacity={0.82}
+            strokeWidth={(1.45 * u).toFixed(1)}
+            strokeLinejoin="round"
+          />
+
+          {/* Richer symmetric overflow pool wrapping flanks & bottom groove */}
+          <path
+            d={overflowArc}
+            fill="none"
+            stroke={dripStroke}
+            strokeOpacity={0.78}
+            strokeWidth={(4.0 * u).toFixed(1)}
             strokeLinecap="round"
+            strokeLinejoin="round"
           />
-          <ellipse
-            cx={d.glintX.toFixed(1)}
-            cy={d.glintY.toFixed(1)}
-            rx={d.glintRx.toFixed(1)}
-            ry={d.glintRy.toFixed(1)}
-            fill={dripSheen}
-            fillOpacity={0.7}
+          <path
+            d={overflowArc}
+            fill="none"
+            stroke={`url(#${svgUid}-drip-gold)`}
+            strokeWidth={(2.65 * u).toFixed(1)}
+            strokeLinecap="round"
+            strokeLinejoin="round"
           />
-        </g>
-      ))}
+
+          {/* Subtle upper capillary wicks into adjacent seams */}
+          <g opacity={0.76}>
+            {[upperWickL, upperWickR].map((run, idx) => (
+              <path
+                key={`upper-wick-${idx}`}
+                d={run.path}
+                fill={`url(#${svgUid}-drip-gold)`}
+                stroke={dripStroke}
+                strokeOpacity={0.65}
+                strokeWidth={0.65}
+                strokeLinejoin="round"
+              />
+            ))}
+          </g>
+
+          {/* Continuous wavy molten bottom lip */}
+          <path
+            d={waveLipPath}
+            fill={`url(#${svgUid}-drip-gold)`}
+            stroke={dripStroke}
+            strokeOpacity={0.55}
+            strokeWidth={0.7}
+            strokeLinejoin="round"
+          />
+
+          {/* Symmetric side & gravity-fed downward seam streams */}
+          {mainSeams.map((run, idx) => (
+            <g key={`seam-run-${idx}`}>
+              <path
+                d={run.path}
+                fill={`url(#${svgUid}-drip-gold)`}
+                stroke={dripStroke}
+                strokeOpacity={0.7}
+                strokeWidth={0.7}
+                strokeLinejoin="round"
+              />
+              <circle
+                cx={run.glintX.toFixed(1)}
+                cy={run.glintY.toFixed(1)}
+                r={run.glintR.toFixed(1)}
+                fill={dripSheen}
+                fillOpacity={0.54}
+              />
+            </g>
+          ))}
+        </>
+      )}
+
+      {/* 3 balanced gravity teardrops */}
+      {renderDrops &&
+        drips.map((d, idx) => (
+          <g key={`drip-${idx}`} className={d.cls}>
+            <path
+              d={d.body}
+              fill={`url(#${svgUid}-drip-gold)`}
+              stroke={dripStroke}
+              strokeOpacity={0.68}
+              strokeWidth={0.72}
+              strokeLinejoin="round"
+            />
+            <path
+              d={d.neckLine}
+              fill="none"
+              stroke={dripSheen}
+              strokeOpacity={0.4}
+              strokeWidth={(0.65 * u).toFixed(1)}
+              strokeLinecap="round"
+            />
+            <ellipse
+              cx={d.glintX.toFixed(1)}
+              cy={d.glintY.toFixed(1)}
+              rx={d.glintRx.toFixed(1)}
+              ry={d.glintRy.toFixed(1)}
+              fill={dripSheen}
+              fillOpacity={0.64}
+            />
+          </g>
+        ))}
     </g>
   );
-}
+});
 
 /** Molten honey seam bridge visually welding two adjacent glued cells of the same group. */
 function gluedBridgeGeometry(bridge: GluedBridge, R: number, gap: number) {
@@ -1341,10 +1583,10 @@ function toneFillId(uid: string, tone: HiveCellTone, selected: boolean): string 
   return `url(#${uid}-cell-${tone})`;
 }
 
-function toneProgressStroke(tone: HiveCellTone, full: boolean, cellAccent: string): string {
+function toneProgressStroke(tone: HiveCellTone, full: boolean, _cellAccent?: string): string {
   if (tone === "bad") return "#F87171";
-  if (full) return "#34D399";
-  return cellAccent;
+  if (full) return "#FDE047";
+  return "#F59E0B";
 }
 
 function tonePillColors(tone: HiveCellTone, full: boolean): { bg: string; stroke: string; text: string } {
@@ -1352,7 +1594,7 @@ function tonePillColors(tone: HiveCellTone, full: boolean): { bg: string; stroke
     return { bg: "rgba(127, 29, 29, 0.72)", stroke: "rgba(248, 113, 113, 0.55)", text: "#FECACA" };
   }
   if (full) {
-    return { bg: "rgba(6, 78, 59, 0.72)", stroke: "rgba(52, 211, 153, 0.58)", text: "#A7F3D0" };
+    return { bg: "rgba(92, 48, 10, 0.78)", stroke: "rgba(251, 191, 36, 0.62)", text: "#FEF08A" };
   }
   if (tone === "busy") {
     return { bg: "rgba(120, 53, 15, 0.78)", stroke: "rgba(251, 191, 36, 0.65)", text: "#FEF08A" };
@@ -1363,10 +1605,17 @@ function tonePillColors(tone: HiveCellTone, full: boolean): { bg: string; stroke
   return { bg: "rgba(28, 19, 8, 0.75)", stroke: "rgba(217, 119, 6, 0.35)", text: "#E7D5B4" };
 }
 
+let lastMeasuredHiveViewportWidth = 680;
+
 export function HexHiveMap({
   data,
   selectedAgent,
   onSelectAgent,
+  providersById,
+  onOpenSubthread,
+  sourceFilter = "all",
+  onSourceFilterChange,
+  showSourceFilter = false,
   showArchivedCells = false,
   archivedCount = 0,
   onToggleArchivedCells,
@@ -1374,6 +1623,11 @@ export function HexHiveMap({
   data: SwarmBoardSnapshot;
   selectedAgent: string | null;
   onSelectAgent: (agent: string | null) => void;
+  providersById?: ReadonlyMap<string, HarnessProviderMeta>;
+  onOpenSubthread?: (bbThreadId: string) => void;
+  sourceFilter?: "all" | "swarm" | "bb-thread";
+  onSourceFilterChange?: (next: "all" | "swarm" | "bb-thread") => void;
+  showSourceFilter?: boolean;
   showArchivedCells?: boolean;
   archivedCount?: number;
   onToggleArchivedCells?: () => void;
@@ -1392,7 +1646,7 @@ export function HexHiveMap({
     st: number;
   } | null>(null);
 
-  const [containerWidth, setContainerWidth] = useState(680);
+  const [containerWidth, setContainerWidth] = useState(() => lastMeasuredHiveViewportWidth);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null);
   const [hoveredBeeName, setHoveredBeeName] = useState<string | null>(null);
@@ -1437,22 +1691,43 @@ export function HexHiveMap({
     visualSettings.beeSaturation !== 1 ||
     visualSettings.animationIntensity !== 1 ||
     visualSettings.particleIntensity !== 1;
-  const animationsDisabled = calmMode || visualSettings.animationIntensity <= 0;
+  const animSettingOff = visualSettings.animationIntensity <= 0;
+  const ambientPaused = calmMode || animSettingOff;
   const animSpeedFactor = Math.max(0.1, visualSettings.animationIntensity);
-  const showParticles = !calmMode && visualSettings.particleIntensity > 0;
+  const showParticles = visualSettings.particleIntensity > 0;
+  const hasCustomBeeFilter =
+    Math.abs(visualSettings.beeBrightness * effectiveSkin.bees.defaultBrightness - 1) > 0.01 ||
+    Math.abs(visualSettings.beeSaturation * effectiveSkin.bees.defaultSaturation - 1) > 0.01 ||
+    Math.abs(effectiveSkin.bees.defaultHueShift) > 0.5;
+  const waxRimColor = mixSvgColor(effectiveSkin.activeCells.honeyMid, effectiveSkin.activeCells.centerGlow, 0.34);
+  const activeBevelHighlight = mixSvgColor(effectiveSkin.activeCells.centerGlow, "#FFFBEB", 0.45);
+  const activeTextureStroke = mixSvgColor(effectiveSkin.activeCells.honeyMid, effectiveSkin.activeCells.centerGlow, 0.25);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
-    const update = () => {
+    let rafId: number | null = null;
+    const applyWidth = () => {
       const w = Math.floor(el.clientWidth);
-      if (w > 80) setContainerWidth((prev) => (Math.abs(prev - w) >= 2 ? w : prev));
+      if (w >= 120) {
+        lastMeasuredHiveViewportWidth = w;
+        setContainerWidth((prev) => (Math.abs(prev - w) >= 2 ? w : prev));
+      }
     };
-    update();
+    applyWidth();
     if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(update);
+    const ro = new ResizeObserver(() => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        applyWidth();
+      });
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   useEffect(() => {
@@ -1471,7 +1746,10 @@ export function HexHiveMap({
     [data, showArchivedCells],
   );
   const coordinator = useMemo(
-    () => data.members.find((m) => m.role === "coordinator" || m.name === "coordinator") ?? null,
+    () =>
+      data.members.find((m) => m.role === "coordinator") ??
+      data.members.find((m) => m.name === "coordinator") ??
+      null,
     [data.members],
   );
   const visibleMembers = useMemo(() => {
@@ -1644,6 +1922,7 @@ export function HexHiveMap({
       data-particle-style={effectiveSkin.particles.style}
       data-anim-off={visualSettings.animationIntensity <= 0 ? "true" : undefined}
       data-particles-off={visualSettings.particleIntensity <= 0 ? "true" : undefined}
+      data-custom-bee-filter={hasCustomBeeFilter ? "true" : undefined}
     >
       {/* Top Hive Control & Telemetry Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -1704,7 +1983,31 @@ export function HexHiveMap({
           </div>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
+          {showSourceFilter && onSourceFilterChange && (
+            <div className="mr-1 inline-flex items-center rounded border border-border bg-card/80 p-0.5 text-[10px]">
+              {(
+                [
+                  ["all", "All"],
+                  ["swarm", "Swarm"],
+                  ["bb-thread", "Threads"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => onSourceFilterChange(key)}
+                  className={`rounded px-1.5 py-0.5 transition-colors ${
+                    sourceFilter === key
+                      ? "bg-amber-500/22 font-semibold text-amber-200"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           {archivedCount > 0 && onToggleArchivedCells && (
             <button
               type="button"
@@ -1763,7 +2066,11 @@ export function HexHiveMap({
                 ? "border-border bg-card text-muted-foreground hover:bg-accent"
                 : "border-amber-500/40 bg-amber-500/12 text-amber-300 hover:bg-amber-500/20"
             }`}
-            title={calmMode ? "Enable hive animations" : "Switch to calm mode (reduce motion)"}
+            title={
+              calmMode
+                ? "Resume hive animations"
+                : "Pause ambient & bee animations (keep live task streams active)"
+            }
           >
             {calmMode ? "Calm" : "Buzzing"}
           </button>
@@ -1814,7 +2121,11 @@ export function HexHiveMap({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerLeave={handlePointerUp}
-        className={`hive-cavern w-full min-w-0 overflow-auto ${canPan ? (isPanning ? "cursor-grabbing select-none" : "cursor-grab") : ""}`}
+        className={`hive-cavern w-full min-w-0 ${
+          canPan
+            ? `overflow-auto ${isPanning ? "cursor-grabbing select-none" : "cursor-grab"}`
+            : "overflow-x-hidden overflow-y-auto"
+        }`}
       >
         <div
           className="relative mx-auto overflow-hidden"
@@ -1842,8 +2153,12 @@ export function HexHiveMap({
                     ["--p-sz" as string]: `${p.size}px`,
                     ["--p-dur" as string]: p.dur,
                     ["--p-del" as string]: p.del,
-                    ["--p-dx" as string]: p.dx,
-                    ["--p-dy" as string]: p.dy,
+                    ["--p-x1" as string]: p.x1,
+                    ["--p-y1" as string]: p.y1,
+                    ["--p-x2" as string]: p.x2,
+                    ["--p-y2" as string]: p.y2,
+                    ["--p-x3" as string]: p.x3,
+                    ["--p-y3" as string]: p.y3,
                     ["--p-op" as string]: p.op,
                   }}
                 />
@@ -1851,10 +2166,11 @@ export function HexHiveMap({
             </div>
           )}
 
-          {/* Honeycomb SVG Layer */}
+          {/* Static Honeycomb SVG Layer (zero animations inside -> rasterized once per layout/data change) */}
           <svg
             viewBox={`0 0 ${stageW} ${stageH}`}
             className="relative z-0 h-full w-full overflow-visible"
+            style={{ contain: "layout style paint" }}
             role="img"
             aria-label="Swarm golden honeycomb hive map"
           >
@@ -1953,8 +2269,8 @@ export function HexHiveMap({
 
               <radialGradient id={`${svgUid}-cell-center-glow`} cx="50%" cy="54%" r="54%">
                 <stop offset="0%" stopColor={effectiveSkin.activeCells.centerGlow} stopOpacity="0.24" />
-                <stop offset="52%" stopColor={effectiveSkin.emptyCells.litTint} stopOpacity="0.11" />
-                <stop offset="100%" stopColor={effectiveSkin.emptyCells.litTint} stopOpacity="0" />
+                <stop offset="52%" stopColor={effectiveSkin.activeCells.spillGlow} stopOpacity="0.11" />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.spillGlow} stopOpacity="0" />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-ambient-wax`} cx="50%" cy="50%" r="64%">
@@ -1976,7 +2292,7 @@ export function HexHiveMap({
                   offset="0%"
                   stopColor={mixSvgColor(
                     effectiveSkin.emptyCells.fillOuter,
-                    effectiveSkin.emptyCells.litTint,
+                    effectiveSkin.activeCells.spillGlow,
                     0.18,
                   )}
                   stopOpacity="0.10"
@@ -1985,7 +2301,7 @@ export function HexHiveMap({
                   offset="52%"
                   stopColor={mixSvgColor(
                     effectiveSkin.emptyCells.fillOuter,
-                    effectiveSkin.emptyCells.litTint,
+                    effectiveSkin.activeCells.spillGlow,
                     0.66,
                   )}
                   stopOpacity="0.24"
@@ -1994,12 +2310,12 @@ export function HexHiveMap({
                   offset="86%"
                   stopColor={mixSvgColor(
                     effectiveSkin.emptyCells.fillOuter,
-                    effectiveSkin.emptyCells.litTint,
+                    effectiveSkin.activeCells.spillGlow,
                     0.9,
                   )}
                   stopOpacity="0.36"
                 />
-                <stop offset="100%" stopColor={effectiveSkin.emptyCells.litTint} stopOpacity="0.44" />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.spillGlow} stopOpacity="0.44" />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-wax-depth`} cx="50%" cy="50%" r="58%">
@@ -2008,65 +2324,48 @@ export function HexHiveMap({
                 <stop offset="100%" stopColor="#0C0905" stopOpacity="0" />
               </radialGradient>
 
-              {/* Translucent chamber liquid fill gradients wired to effectiveSkin.activeCells */}
+              {/* Concave honey pools: deepest & richest golden core at center, receding softly into shadowed walls */}
               <radialGradient id={`${svgUid}-honey-glaze`} cx="50%" cy="50%" r="60%">
-                <stop offset="0%" stopColor={effectiveSkin.activeCells.honeyCore} stopOpacity="0.34" />
-                <stop offset="62%" stopColor={effectiveSkin.activeCells.honeyMid} stopOpacity="0.54" />
-                <stop offset="100%" stopColor={effectiveSkin.activeCells.honeyEdge} stopOpacity="0.72" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.honeyCore} stopOpacity="0.80" />
+                <stop offset="60%" stopColor={effectiveSkin.activeCells.honeyMid} stopOpacity="0.58" />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.honeyEdge} stopOpacity="0.34" />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-honey-well`} cx="50%" cy="50%" r="58%">
-                <stop offset="0%" stopColor={effectiveSkin.activeCells.honeyCore} stopOpacity="0.32" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.honeyCore} stopOpacity="0.86" />
                 <stop
                   offset="44%"
                   stopColor={mixSvgColor(
                     effectiveSkin.activeCells.honeyCore,
                     effectiveSkin.activeCells.honeyMid,
-                    0.5,
+                    0.45,
                   )}
-                  stopOpacity="0.46"
+                  stopOpacity="0.78"
                 />
-                <stop offset="70%" stopColor={effectiveSkin.activeCells.honeyMid} stopOpacity="0.62" />
-                <stop
-                  offset="89%"
-                  stopColor={mixSvgColor(
-                    effectiveSkin.activeCells.honeyMid,
-                    effectiveSkin.activeCells.honeyEdge,
-                    0.6,
-                  )}
-                  stopOpacity="0.76"
-                />
-                <stop offset="100%" stopColor={effectiveSkin.activeCells.honeyEdge} stopOpacity="0.84" />
+                <stop offset="74%" stopColor={effectiveSkin.activeCells.honeyMid} stopOpacity="0.66" />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.honeyEdge} stopOpacity="0.52" />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-honey-well-full`} cx="50%" cy="50%" r="58%">
-                <stop offset="0%" stopColor={effectiveSkin.activeCells.honeyFullCore} stopOpacity="0.36" />
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.honeyFullCore} stopOpacity="0.90" />
                 <stop
                   offset="42%"
                   stopColor={mixSvgColor(
                     effectiveSkin.activeCells.honeyFullCore,
                     effectiveSkin.activeCells.honeyFullMid,
-                    0.5,
+                    0.45,
                   )}
-                  stopOpacity="0.50"
+                  stopOpacity="0.82"
                 />
-                <stop offset="68%" stopColor={effectiveSkin.activeCells.honeyFullMid} stopOpacity="0.66" />
-                <stop
-                  offset="88%"
-                  stopColor={mixSvgColor(
-                    effectiveSkin.activeCells.honeyFullMid,
-                    effectiveSkin.activeCells.honeyFullEdge,
-                    0.6,
-                  )}
-                  stopOpacity="0.80"
-                />
-                <stop offset="100%" stopColor={effectiveSkin.activeCells.honeyFullEdge} stopOpacity="0.88" />
+                <stop offset="72%" stopColor={effectiveSkin.activeCells.honeyFullMid} stopOpacity="0.72" />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.honeyFullEdge} stopOpacity="0.58" />
               </radialGradient>
 
-              <radialGradient id={`${svgUid}-honey-concave-dip`} cx="50%" cy="50%" r="56%">
-                <stop offset="0%" stopColor="#160A02" stopOpacity="0.14" />
-                <stop offset="60%" stopColor="#160A02" stopOpacity="0.05" />
-                <stop offset="100%" stopColor="#160A02" stopOpacity="0" />
+              <radialGradient id={`${svgUid}-honey-inset-shadow`} cx="50%" cy="50%" r="58%">
+                <stop offset="0%" stopColor="#080401" stopOpacity="0" />
+                <stop offset="52%" stopColor="#080401" stopOpacity="0" />
+                <stop offset="82%" stopColor="#080401" stopOpacity="0.22" />
+                <stop offset="100%" stopColor="#060201" stopOpacity="0.46" />
               </radialGradient>
 
               <radialGradient id={`${svgUid}-spill-warm`} cx="50%" cy="50%" r="50%">
@@ -2086,15 +2385,15 @@ export function HexHiveMap({
               </radialGradient>
 
               <linearGradient id={`${svgUid}-title-scrim`} x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stopColor="#120E09" stopOpacity="0.58" />
-                <stop offset="65%" stopColor="#120E09" stopOpacity="0.28" />
+                <stop offset="0%" stopColor="#120E09" stopOpacity="0.20" />
+                <stop offset="65%" stopColor="#120E09" stopOpacity="0.07" />
                 <stop offset="100%" stopColor="#120E09" stopOpacity="0" />
               </linearGradient>
 
               <linearGradient id={`${svgUid}-queen-bottom-scrim`} x1="0%" y1="0%" x2="0%" y2="100%">
                 <stop offset="0%" stopColor="#120E09" stopOpacity="0" />
-                <stop offset="45%" stopColor="#120E09" stopOpacity="0.30" />
-                <stop offset="100%" stopColor="#120E09" stopOpacity="0.60" />
+                <stop offset="45%" stopColor="#120E09" stopOpacity="0.16" />
+                <stop offset="100%" stopColor="#120E09" stopOpacity="0.32" />
               </linearGradient>
 
               <linearGradient id={`${svgUid}-drip-gold`} x1="0%" y1="0%" x2="0%" y2="100%">
@@ -2102,14 +2401,6 @@ export function HexHiveMap({
                 <stop offset="45%" stopColor={effectiveSkin.activeCells.honeyDripStops[1]} stopOpacity="0.96" />
                 <stop offset="100%" stopColor={effectiveSkin.activeCells.honeyDripStops[2]} stopOpacity="0.98" />
               </linearGradient>
-
-              <filter id={`${svgUid}-glow`} x="-25%" y="-25%" width="150%" height="150%">
-                <feGaussianBlur stdDeviation="3.2" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
 
               <clipPath id={`${svgUid}-queen-honey-clip`}>
                 <path d={hexPath(ox, oy, Math.max(10, R - 2.6), 0)} />
@@ -2227,17 +2518,19 @@ export function HexHiveMap({
                       const opp = (le.edge + 3) % 6;
                       const oppNext = (opp + 1) % 6;
                       const edgePath = `M${p0[0].toFixed(1)} ${p0[1].toFixed(1)} L${p1[0].toFixed(1)} ${p1[1].toFixed(1)}`;
+                      const spillColor =
+                        le.color === "#F87171" ? "#F87171" : effectiveSkin.activeCells.spillGlow;
                       return (
                         <g key={`spill-${le.edge}`}>
                           <path
                             d={quadPath(ambOuter[opp]!, ambOuter[oppNext]!, ambFloor[oppNext]!, ambFloor[opp]!)}
-                            fill={le.color}
+                            fill={spillColor}
                             fillOpacity={Number((0.068 * le.intensity).toFixed(3))}
                           />
                           <path
                             d={edgePath}
                             fill="none"
-                            stroke={le.color}
+                            stroke={spillColor}
                             strokeOpacity={Number((0.12 + 0.24 * le.intensity).toFixed(2))}
                             strokeWidth={1.35}
                             strokeLinecap="round"
@@ -2279,18 +2572,6 @@ export function HexHiveMap({
 
             {/* Center Royal Queen / Coordinator Honeycomb Chamber */}
             <g>
-              {hiveActive && (
-                <path
-                  d={hexPath(ox, oy, R + 7, 0)}
-                  fill={effectiveSkin.activeCells.spillGlow}
-                  fillOpacity={0.14}
-                  stroke={effectiveSkin.activeCells.spillGlow}
-                  strokeOpacity={0.35}
-                  strokeWidth={1.5}
-                  className="hive-queen-halo"
-                  filter={`url(#${svgUid}-glow)`}
-                />
-              )}
               <path
                 d={hexPath(ox, oy, R + 1.5, 0)}
                 fill="none"
@@ -2310,8 +2591,8 @@ export function HexHiveMap({
                   cy={oy}
                   R={R}
                   seed="queen-chamber"
-                  strokeColor={effectiveSkin.emptyCells.stroke}
-                  highlightColor={effectiveSkin.emptyCells.bevelHighlight}
+                  strokeColor={activeTextureStroke}
+                  highlightColor={activeBevelHighlight}
                   mode="chamber"
                 />
                 <HoneyChamberFill
@@ -2347,21 +2628,13 @@ export function HexHiveMap({
                 <path
                   d={hexPath(ox, oy, R - 3, -120)}
                   fill="none"
-                  stroke={coordProgress >= 1 ? "#34D399" : "#FBBF24"}
-                  strokeWidth={2.4}
+                  stroke={coordProgress >= 1 ? "#FDE047" : "#F59E0B"}
+                  strokeOpacity={coordProgress >= 1 ? 0.82 : 0.95}
+                  strokeWidth={1.85}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   pathLength={1}
                   strokeDasharray={`${coordProgress.toFixed(3)} 1`}
-                />
-              )}
-              {layout.queenHoney.level >= 7 && R >= 54 && (
-                <HoneyOverflowDrips
-                  svgUid={svgUid}
-                  cx={ox}
-                  cy={oy}
-                  R={R}
-                  activeCells={effectiveSkin.activeCells}
                 />
               )}
               {mode !== "tiny" && (
@@ -2375,7 +2648,11 @@ export function HexHiveMap({
                     fontWeight={600}
                     style={{ textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}
                   >
-                    {coordinator ? "Coordinator" : "Swarm Hub"}
+                    {coordinator
+                      ? coordinator.kind === "bb-thread"
+                        ? "Hub Thread"
+                        : "Coordinator"
+                      : "Swarm Hub"}
                   </text>
                   <text
                     x={ox}
@@ -2402,18 +2679,18 @@ export function HexHiveMap({
                   const isLit =
                     hoveredGroupId === bridge.groupId || selectedGroupId === bridge.groupId;
                   const g = gluedBridgeGeometry(bridge, R, layout.gap);
+                  const bridgeColor = effectiveSkin.activeCells.spillGlow;
                   return (
                     <g key={bridge.id}>
                       <path
                         d={g.poly}
-                        fill={bridge.accent}
-                        fillOpacity={isLit ? 0.56 : 0.28}
-                        filter={isLit ? `url(#${svgUid}-glow)` : undefined}
+                        fill={bridgeColor}
+                        fillOpacity={isLit ? 0.52 : 0.28}
                       />
                       <path
                         d={g.seamLine}
                         fill="none"
-                        stroke={bridge.accent}
+                        stroke={bridgeColor}
                         strokeOpacity={isLit ? 0.96 : 0.65}
                         strokeWidth={isLit ? 3 : 2}
                         strokeLinecap="round"
@@ -2448,22 +2725,25 @@ export function HexHiveMap({
               const isSelected = cell.groupId === selectedGroupId;
               const isGroupHovered = hoveredGroupId === cell.groupId;
               const isGlued = cell.groupPartCount > 1;
+              const isHubOrch = Boolean(cell.isHubOrchestrator);
+              const isHubSelected = isHubOrch && cell.bees.some((b) => b.name === selectedAgent);
               const pillColors = tonePillColors(cell.tone, isFullDone);
-              const pillText = isGlued
-                ? `${cell.done}/${cell.total} · ${cell.groupPartIndex + 1}/${cell.groupPartCount}`
-                : isFullDone
-                  ? `${cell.done}/${cell.total} ✓`
-                  : `${cell.done}/${cell.total}`;
+              const pillText = cellStatusPillLabel(cell);
               const pillW = Math.max(32, pillText.length * 6.0 + 12);
               const pillH = mode === "full" ? 15 : 13;
-              const rimStroke = cell.tone === "bad" ? "#F87171" : cell.cellAccent;
-              const bevelStroke = cell.tone === "bad" ? "#FCA5A5" : cell.cellAccent;
-              const pillBorderStroke =
+              const rimStroke =
                 cell.tone === "bad"
-                  ? pillColors.stroke
-                  : isFullDone
-                    ? pillColors.stroke
-                    : cell.cellAccent;
+                  ? "#F87171"
+                  : isHubOrch
+                    ? isSelected || isGroupHovered || isHubSelected
+                      ? "#FDE047"
+                      : "#F5B83D"
+                    : isSelected || isGroupHovered
+                      ? effectiveSkin.activeCells.centerGlow
+                      : cell.tone === "busy"
+                        ? effectiveSkin.activeCells.spillGlow
+                        : waxRimColor;
+              const pillBorderStroke = pillColors.stroke;
               const honeyLine = formatHoneySummaryLine(cell.honey);
               const honeyPct = Math.round(cell.honey.ratio * 100);
 
@@ -2493,7 +2773,7 @@ export function HexHiveMap({
                   }`}
                 >
                   <title>
-                    {`${cell.title}${isGlued ? ` (${cell.groupPartIndex + 1}/${cell.groupPartCount})` : ""} · ${cell.done}/${cell.total} done · Honey ${honeyPct}% (${cell.honey.stageLabel})${
+                    {`${cell.title}${isGlued ? ` (${cell.groupPartIndex + 1}/${cell.groupPartCount})` : ""} · ${pillText} · Honey ${honeyPct}% (${cell.honey.stageLabel})${
                       honeyLine ? ` · ${honeyLine}` : ""
                     }${
                       cell.bees.length > 0 ? ` · ${cell.bees.map((b) => `@${b.name}`).join(", ")}` : ""
@@ -2512,24 +2792,27 @@ export function HexHiveMap({
                     fill={toneFillId(svgUid, cell.tone, isSelected)}
                     stroke={rimStroke}
                     strokeWidth={
-                      isSelected
-                        ? 2.5
+                      isSelected || isHubSelected
+                        ? 2.2
                         : isGroupHovered
-                          ? 2.2
-                          : cell.tone === "busy"
-                            ? 2.0
-                            : isGlued
-                              ? 1.95
-                              : 1.65
+                          ? 1.9
+                          : isHubOrch
+                            ? 1.8
+                            : cell.tone === "busy"
+                              ? 1.7
+                              : isGlued
+                                ? 1.7
+                                : 1.4
                     }
-                    className={cell.tone === "busy" ? "hive-cell-busy-rim" : undefined}
                   />
-                  {/* Subtle semantic chamber tint wash under the concave wax well */}
-                  <path
-                    d={hexPath(cx, cy, Math.max(8, R - 1.4), 0)}
-                    fill={rimStroke}
-                    fillOpacity={isSelected ? 0.1 : isGroupHovered ? 0.08 : cell.tone === "busy" ? 0.06 : 0.04}
-                  />
+                  {/* Faint warm wax highlight lift only on hover/selection */}
+                  {(isSelected || isGroupHovered) && (
+                    <path
+                      d={hexPath(cx, cy, Math.max(8, R - 1.4), 0)}
+                      fill="#FDE68A"
+                      fillOpacity={isSelected ? 0.08 : 0.05}
+                    />
+                  )}
                   {/* Top-Down 3D Depth-Well Cavity & 8-stage Concentric Liquid Honey Fill */}
                   <g clipPath={`url(#${svgUid}-honey-clip-${idx})`}>
                     <HexSurfaceTexture
@@ -2538,8 +2821,8 @@ export function HexHiveMap({
                       cy={cy}
                       R={R}
                       seed={`cell:${cell.id}`}
-                      strokeColor={effectiveSkin.emptyCells.stroke}
-                      highlightColor={effectiveSkin.emptyCells.bevelHighlight}
+                      strokeColor={activeTextureStroke}
+                      highlightColor={activeBevelHighlight}
                       mode="chamber"
                     />
                     <HoneyChamberFill
@@ -2564,115 +2847,70 @@ export function HexHiveMap({
                       }
                     />
                   </g>
-                  {/* Sunlit top-left wax bevel highlight tinted by chamber semantic accent */}
+                  {/* Warm wax top-left bevel highlight */}
                   <path
                     d={hexTopHighlightPath(cx, cy, R - 2)}
                     fill="none"
-                    stroke={bevelStroke}
-                    strokeOpacity={isSelected || isGroupHovered ? 0.84 : cell.tone === "busy" ? 0.62 : 0.46}
-                    strokeWidth={isSelected || isGlued ? 1.5 : 1.25}
+                    stroke={activeBevelHighlight}
+                    strokeOpacity={isSelected || isGroupHovered ? 0.56 : 0.34}
+                    strokeWidth={1.15}
                     strokeLinecap="round"
                   />
+                  {/* Subtle inner golden hairline matching center orchestrator framing */}
+                  {isHubOrch && (
+                    <path
+                      d={hexPath(cx, cy, Math.max(10, R - 5.5), 0)}
+                      fill="none"
+                      stroke="rgba(253, 224, 71, 0.16)"
+                      strokeWidth={1}
+                    />
+                  )}
                   {/* Subtle recessed progress track */}
                   {cell.total > 0 && (
                     <path
-                      d={hexPath(cx, cy, R - 3.6, -120)}
+                      d={hexPath(cx, cy, R - 3.0, -120)}
                       fill="none"
-                      stroke="rgba(253, 224, 71, 0.14)"
-                      strokeWidth={2}
+                      stroke="rgba(253, 224, 71, 0.12)"
+                      strokeWidth={1.3}
                       strokeLinejoin="round"
                     />
                   )}
-                  {/* Glowing progress perimeter */}
+                  {/* Crisp inner semantic progress/completion trim */}
                   {progress > 0 && (
                     <path
-                      d={hexPath(cx, cy, R - 3.6, -120)}
+                      d={hexPath(cx, cy, R - 3.0, -120)}
                       fill="none"
-                      stroke={toneProgressStroke(cell.tone, isFullDone, cell.cellAccent)}
-                      strokeWidth={2.3}
+                      stroke={toneProgressStroke(cell.tone, isFullDone)}
+                      strokeOpacity={isFullDone ? 0.55 : 0.88}
+                      strokeWidth={isFullDone ? 1.3 : 1.5}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       pathLength={1}
                       strokeDasharray={`${progress.toFixed(3)} 1`}
                     />
                   )}
-                  {/* Gravity honey overflow lip & viscous teardrops on brimming (Lvl 7) cells */}
-                  {cell.honey.level >= 7 && R >= 54 && (
-                    <HoneyOverflowDrips
-                      svgUid={svgUid}
-                      cx={cx}
-                      cy={cy}
-                      R={R}
-                      activeCells={effectiveSkin.activeCells}
-                    />
-                  )}
-                  {/* Synchronized semantic halo across hovered or selected chamber / glued group */}
-                  {(isSelected || isGroupHovered) && (
+                  {cell.tone === "bad" && progress === 0 && (
                     <path
-                      d={hexPath(cx, cy, R + 3.6, 0)}
+                      d={hexPath(cx, cy, R - 3.0, -120)}
                       fill="none"
-                      stroke={rimStroke}
-                      strokeOpacity={isSelected ? 0.9 : isGlued ? 0.68 : 0.48}
-                      strokeWidth={isSelected ? 2.1 : 1.6}
+                      stroke="#F87171"
+                      strokeOpacity={0.78}
+                      strokeWidth={1.4}
                       strokeLinejoin="round"
-                      filter={`url(#${svgUid}-glow)`}
                     />
                   )}
-
-                  {/* Clipped Title, Progress Pill & Living Multi-Bee Swarming Vortex */}
+                  {cell.tone === "busy" && progress === 0 && (
+                    <path
+                      d={hexPath(cx, cy, R - 3.0, -120)}
+                      fill="none"
+                      stroke={effectiveSkin.activeCells.spillGlow}
+                      strokeOpacity={0.62}
+                      strokeWidth={1.35}
+                      strokeLinejoin="round"
+                    />
+                  )}
+                  {/* Clipped Title & Progress Pill (animated vortex lives in the lightweight overlay SVG) */}
                   <g clipPath={`url(#${svgUid}-clip-${idx})`} className="pointer-events-none">
-                    {/* Living buzzing ring & orbiting mini-bees ONLY when working/thinking bees are active here */}
-                    {!animationsDisabled && cell.bees.length >= 2 && R >= 46 && (() => {
-                      const activeBees = cell.bees.filter((b) => {
-                        const s = resolveBeeState(b);
-                        return s === "working" || s === "thinking";
-                      });
-                      if (activeBees.length === 0) return null;
-                      const hasWorkingBee = activeBees.some((b) => resolveBeeState(b) === "working");
-                      const buzzY = cy + R * 0.22;
-                      const buzzRx = Math.min(R * 0.56, 58);
-                      const buzzRy = Math.min(R * 0.28, 28);
-                      const fig8 = cellBuzzPath(cx, buzzY, buzzRx, buzzRy);
-                      const showMiniSwarm = hasWorkingBee && activeBees.length >= 2;
-                      return (
-                        <g opacity={hasWorkingBee ? 0.85 : 0.48}>
-                          <ellipse
-                            cx={cx}
-                            cy={buzzY}
-                            rx={buzzRx * 0.85}
-                            ry={buzzRy * 0.92}
-                            fill="none"
-                            stroke={rimStroke}
-                            strokeOpacity={hasWorkingBee ? 0.34 : 0.2}
-                            strokeWidth={1.1}
-                            strokeDasharray="3 5"
-                            className="hive-buzz-ring"
-                          />
-                          {showMiniSwarm && (
-                            <>
-                              {[
-                                { dur: 4.6, begin: 0, col: "#FDE047" },
-                                { dur: 5.4, begin: -1.8, col: "#F59E0B" },
-                                { dur: 6.1, begin: -3.5, col: "#FEF08A" },
-                              ].map((orb, oIdx) => (
-                                <g key={oIdx}>
-                                  <ellipse cx="0" cy="0" rx="2.6" ry="1.6" fill={orb.col} />
-                                  <rect x="-0.5" y="-1.5" width="1.1" height="3" fill="#291706" />
-                                  <circle cx="0" cy="-2" r="1.1" fill="#FFFFFF" fillOpacity="0.82" />
-                                  <animateMotion
-                                    dur={`${(orb.dur / animSpeedFactor).toFixed(2)}s`}
-                                    begin={`${(orb.begin / animSpeedFactor).toFixed(2)}s`}
-                                    repeatCount="indefinite"
-                                    rotate="auto"
-                                    path={fig8}
-                                  />
-                                </g>
-                              ))}
-                            </>
-                          )}
-                        </g>
-                      );
-                    })()}
                     {R < 34 ? (
                       <text
                         x={cx}
@@ -2728,8 +2966,230 @@ export function HexHiveMap({
               );
             })}
 
-            {/* Strictly Live Communication Links (active beams only; historical links appear as subtle dashed traces on hover/select) */}
-            <g className="pointer-events-none">
+            {/* Static Inter-Cell Honey Overflow Base (grooves, lip, seams — zero animations) */}
+            {R >= 52 && (
+              <g className="pointer-events-none" aria-hidden="true">
+                {layout.queenHoney.level >= 7 && (
+                  <HoneyOverflowDrips
+                    svgUid={svgUid}
+                    cx={ox}
+                    cy={oy}
+                    R={R}
+                    gap={layout.gap}
+                    seed="queen"
+                    activeCells={effectiveSkin.activeCells}
+                    layer="static"
+                  />
+                )}
+                {layout.cells.map((pc) =>
+                  pc.cell.honey.level >= 7 ? (
+                    <HoneyOverflowDrips
+                      key={`overflow-${pc.cell.id}`}
+                      svgUid={svgUid}
+                      cx={pc.cx}
+                      cy={pc.cy}
+                      R={R}
+                      gap={layout.gap}
+                      seed={pc.cell.id}
+                      activeCells={effectiveSkin.activeCells}
+                      layer="static"
+                    />
+                  ) : null,
+                )}
+              </g>
+            )}
+          </svg>
+
+          {/* Lightweight Animated Overlay SVG (halos, busy rims, buzzing rings, drips & live beams; zero feGaussianBlur) */}
+          <svg
+            viewBox={`0 0 ${stageW} ${stageH}`}
+            className="pointer-events-none absolute inset-0 z-[5] h-full w-full overflow-visible"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id={`${svgUid}-anim-drip-gold`} x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stopColor={effectiveSkin.activeCells.honeyDripStops[0]} stopOpacity="0.94" />
+                <stop offset="45%" stopColor={effectiveSkin.activeCells.honeyDripStops[1]} stopOpacity="0.96" />
+                <stop offset="100%" stopColor={effectiveSkin.activeCells.honeyDripStops[2]} stopOpacity="0.98" />
+              </linearGradient>
+              {!animSettingOff &&
+                R >= 46 &&
+                layout.cells.map((pc, idx) =>
+                  pc.cell.bees.length >= 2 ? (
+                    <clipPath key={`anim-clip-${pc.cell.id}`} id={`${svgUid}-anim-clip-${idx}`}>
+                      <path d={hexPath(pc.cx, pc.cy, Math.max(12, R - 6), 0)} />
+                    </clipPath>
+                  ) : null,
+                )}
+            </defs>
+
+            {/* Active Queen Breathing Halo (layered translucent glow, zero Gaussian blur) */}
+            {hiveActive && (
+              <g className="hive-queen-halo">
+                <path
+                  d={hexPath(ox, oy, R + 9.5, 0)}
+                  fill="none"
+                  stroke={effectiveSkin.activeCells.spillGlow}
+                  strokeOpacity={0.14}
+                  strokeWidth={4.2}
+                  strokeLinejoin="round"
+                />
+                <path
+                  d={hexPath(ox, oy, R + 6.5, 0)}
+                  fill={effectiveSkin.activeCells.spillGlow}
+                  fillOpacity={0.12}
+                  stroke={effectiveSkin.activeCells.spillGlow}
+                  strokeOpacity={0.38}
+                  strokeWidth={1.6}
+                  strokeLinejoin="round"
+                />
+              </g>
+            )}
+
+            {/* Pulsing Busy Rims, Hover/Selection Rings & Multi-Bee Buzzing Vortices */}
+            {layout.cells.map((pc, idx) => {
+              const { cell, cx, cy } = pc;
+              const isSelected = cell.groupId === selectedGroupId;
+              const isGroupHovered = hoveredGroupId === cell.groupId;
+              const isGlued = cell.groupPartCount > 1;
+              const statusRingStroke =
+                cell.tone === "bad" ? "#F87171" : effectiveSkin.activeCells.spillGlow;
+              const activeBees =
+                !animSettingOff && cell.bees.length >= 2 && R >= 46
+                  ? cell.bees.filter((b) => {
+                      const s = resolveBeeState(b);
+                      return s === "working" || s === "thinking";
+                    })
+                  : [];
+              const hasWorkingBee = activeBees.some((b) => resolveBeeState(b) === "working");
+              const showVortex = activeBees.length > 0;
+
+              if (cell.tone !== "busy" && !isSelected && !isGroupHovered && !showVortex) {
+                return null;
+              }
+
+              const buzzY = cy + R * 0.22;
+              const buzzRx = Math.min(R * 0.56, 58);
+              const buzzRy = Math.min(R * 0.28, 28);
+              const fig8 = showVortex ? cellBuzzPath(cx, buzzY, buzzRx, buzzRy) : "";
+              const showMiniSwarm = hasWorkingBee && activeBees.length >= 2;
+              const miniOrbs = showMiniSwarm
+                ? [
+                    { dur: 4.6, begin: 0, col: "#FDE047", sx: cx - buzzRx * 0.62, sy: buzzY - buzzRy * 0.42 },
+                    { dur: 5.4, begin: -1.8, col: "#F59E0B", sx: cx + buzzRx * 0.66, sy: buzzY + buzzRy * 0.28 },
+                    { dur: 6.1, begin: -3.5, col: "#FEF08A", sx: cx + buzzRx * 0.14, sy: buzzY - buzzRy * 0.72 },
+                  ]
+                : [];
+
+              return (
+                <g key={`anim-cell-${cell.id}`}>
+                  {cell.tone === "busy" && (
+                    <path
+                      d={hexPath(cx, cy, R, 0)}
+                      fill="none"
+                      stroke={effectiveSkin.activeCells.spillGlow}
+                      strokeWidth={1.9}
+                      className="hive-cell-busy-rim"
+                    />
+                  )}
+                  {(isSelected || isGroupHovered) && (
+                    <>
+                      <path
+                        d={hexPath(cx, cy, R + 4.8, 0)}
+                        fill="none"
+                        stroke={statusRingStroke}
+                        strokeOpacity={isSelected ? 0.26 : 0.16}
+                        strokeWidth={4.2}
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d={hexPath(cx, cy, R + 3.4, 0)}
+                        fill="none"
+                        stroke={statusRingStroke}
+                        strokeOpacity={isSelected ? 0.92 : isGlued ? 0.72 : 0.54}
+                        strokeWidth={isSelected ? 2.1 : 1.6}
+                        strokeLinejoin="round"
+                      />
+                    </>
+                  )}
+                  {showVortex && (
+                    <g clipPath={`url(#${svgUid}-anim-clip-${idx})`} opacity={hasWorkingBee ? 0.85 : 0.48}>
+                      <ellipse
+                        cx={cx}
+                        cy={buzzY}
+                        rx={buzzRx * 0.85}
+                        ry={buzzRy * 0.92}
+                        fill="none"
+                        stroke={statusRingStroke}
+                        strokeOpacity={hasWorkingBee ? 0.34 : 0.2}
+                        strokeWidth={1.1}
+                        strokeDasharray="3 5"
+                        className="hive-buzz-ring"
+                      />
+                      {miniOrbs.map((orb, oIdx) => (
+                        <g
+                          key={oIdx}
+                          transform={
+                            ambientPaused
+                              ? `translate(${orb.sx.toFixed(1)}, ${orb.sy.toFixed(1)})`
+                              : undefined
+                          }
+                        >
+                          <ellipse cx="0" cy="0" rx="2.6" ry="1.6" fill={orb.col} />
+                          <rect x="-0.5" y="-1.5" width="1.1" height="3" fill="#291706" />
+                          <circle cx="0" cy="-2" r="1.1" fill="#FFFFFF" fillOpacity="0.82" />
+                          {!ambientPaused && (
+                            <animateMotion
+                              dur={`${(orb.dur / animSpeedFactor).toFixed(2)}s`}
+                              begin={`${(orb.begin / animSpeedFactor).toFixed(2)}s`}
+                              repeatCount="indefinite"
+                              rotate="auto"
+                              path={fig8}
+                            />
+                          )}
+                        </g>
+                      ))}
+                    </g>
+                  )}
+                </g>
+              );
+            })}
+
+            {/* Animated Hanging Honey Teardrops (only brimming Lvl 7 cells) */}
+            {R >= 52 && (
+              <g>
+                {layout.queenHoney.level >= 7 && (
+                  <HoneyOverflowDrips
+                    svgUid={`${svgUid}-anim`}
+                    cx={ox}
+                    cy={oy}
+                    R={R}
+                    gap={layout.gap}
+                    seed="queen"
+                    activeCells={effectiveSkin.activeCells}
+                    layer="drops"
+                  />
+                )}
+                {layout.cells.map((pc) =>
+                  pc.cell.honey.level >= 7 ? (
+                    <HoneyOverflowDrips
+                      key={`overflow-drops-${pc.cell.id}`}
+                      svgUid={`${svgUid}-anim`}
+                      cx={pc.cx}
+                      cy={pc.cy}
+                      R={R}
+                      gap={layout.gap}
+                      seed={pc.cell.id}
+                      activeCells={effectiveSkin.activeCells}
+                      layer="drops"
+                    />
+                  ) : null,
+                )}
+              </g>
+            )}
+
+            {/* Strictly Live Communication Links (clean beams + packets, zero overlapping Task pills) */}
+            <g>
               {links.map((lnk) => {
                 const a = layout.bees.get(lnk.from);
                 const b = layout.bees.get(lnk.to);
@@ -2792,11 +3252,9 @@ export function HexHiveMap({
                 }
 
                 const isPrimary = lnk.recency === 0;
-                const showPacket = !animationsDisabled;
+                const showPacket = !animSettingOff;
                 const baseDurSec = lnk.intent === "handoff" ? 2.0 : isPrimary ? 2.2 : 2.8 + lnk.recency * 0.3;
                 const durSec = baseDurSec / animSpeedFactor;
-                const badgeLabel = linkBadgeLabel(lnk.intent, lnk.label);
-                const badgeW = Math.max(46, badgeLabel.length * 5.6 + 12);
 
                 return (
                   <g key={lnk.id} opacity={baseOpacity}>
@@ -2811,7 +3269,7 @@ export function HexHiveMap({
                     />
                     <path d={geom.arrowPath} fill={senderColor} opacity={isPrimary ? 0.96 : 0.84} />
 
-                    {/* Animated Task Parcel / Honey Drop / Diamond colored by sender chamber */}
+                    {/* Animated Task Parcel / Honey Drop / Diamond colored by sender chamber (layered SVG halo, zero blur) */}
                     {showPacket ? (
                       <>
                         {isPrimary && (
@@ -2825,22 +3283,16 @@ export function HexHiveMap({
                             className="hive-arrival-ripple"
                           />
                         )}
-                        {[0.14, 0.28].map((lag, tIdx) => (
-                          <circle
-                            key={tIdx}
-                            r={tIdx === 0 ? 2.2 : 1.4}
-                            fill={senderColor}
-                            opacity={tIdx === 0 ? 0.74 : 0.42}
-                          >
-                            <animateMotion
-                              dur={`${durSec.toFixed(2)}s`}
-                              begin={`-${(lag * durSec).toFixed(2)}s`}
-                              repeatCount="indefinite"
-                              path={geom.path}
-                            />
-                          </circle>
-                        ))}
-                        <g filter={`url(#${svgUid}-glow)`}>
+                        <circle r={2.1} fill={senderColor} opacity={0.68}>
+                          <animateMotion
+                            dur={`${durSec.toFixed(2)}s`}
+                            begin={`-${(0.14 * durSec).toFixed(2)}s`}
+                            repeatCount="indefinite"
+                            path={geom.path}
+                          />
+                        </circle>
+                        <g>
+                          <circle cx="0" cy="0" r="8.2" fill={senderColor} fillOpacity="0.22" />
                           {lnk.intent === "dispatch" ? (
                             <>
                               <rect
@@ -2888,32 +3340,6 @@ export function HexHiveMap({
                     ) : (
                       <circle cx={geom.x2} cy={geom.y2} r="2.4" fill={senderColor} />
                     )}
-
-                    {lnk.recency < 3 && !calmMode && mode !== "tiny" && (
-                      <g
-                        transform={`translate(${(geom.midX - badgeW / 2).toFixed(1)}, ${(geom.midY - 8.5).toFixed(1)})`}
-                      >
-                        <rect
-                          width={badgeW}
-                          height={15}
-                          rx={7.5}
-                          fill="rgba(18, 12, 5, 0.92)"
-                          stroke={senderColor}
-                          strokeOpacity={0.85}
-                          strokeWidth={0.95}
-                        />
-                        <text
-                          x={badgeW / 2}
-                          y={10.4}
-                          textAnchor="middle"
-                          fill="#FFFBEB"
-                          fontSize={8.5}
-                          fontWeight={600}
-                        >
-                          {badgeLabel}
-                        </text>
-                      </g>
-                    )}
                   </g>
                 );
               })}
@@ -2928,6 +3354,8 @@ export function HexHiveMap({
               const hasErr = Boolean(member.lastError) && !member.killed;
               const selected = selectedAgent === member.name;
               const digest = digests.get(member.name);
+              const { species, harnessProvider } = memberSpeciesAndProvider(member, providersById);
+              const isSubthread = member.kind === "bb-thread" && Boolean(member.bbThreadId);
 
               return (
                 <Tooltip key={member.name}>
@@ -2949,7 +3377,16 @@ export function HexHiveMap({
                         if (isPanning) return;
                         onSelectAgent(selected ? null : member.name);
                       }}
+                      onDoubleClick={
+                        isSubthread && onOpenSubthread
+                          ? (e) => {
+                              e.stopPropagation();
+                              onOpenSubthread(member.bbThreadId!);
+                            }
+                          : undefined
+                      }
                       style={{
+                        ...beeGlowCssVars(member.name, queen, species),
                         left: `${x}px`,
                         top: `${y}px`,
                         transform: "translate(-50%, -50%)",
@@ -2966,6 +3403,8 @@ export function HexHiveMap({
                           state={st}
                           size={size}
                           isCoordinator={queen}
+                          species={species}
+                          harnessProvider={harnessProvider}
                           hasError={hasErr}
                           showSleepZ
                           swarming={!queen && bee.groupSize >= 2}
@@ -2977,16 +3416,20 @@ export function HexHiveMap({
                           className={`mt-1 truncate rounded-full border px-1.5 py-[1px] text-[9.5px] font-medium leading-tight shadow-sm ${
                             selected
                               ? "border-amber-300/80 bg-[#241a0a]/95 text-amber-100"
-                              : "border-white/15 bg-[#12110e]/90 text-amber-50/95"
+                              : isSubthread
+                                ? "border-amber-400/35 bg-[#19150d]/92 text-amber-100/95"
+                                : "border-white/15 bg-[#12110e]/90 text-amber-50/95"
                           }`}
                         >
                           {member.name}
+                          {isSubthread ? " ↗" : ""}
                         </span>
                       )}
                     </button>
                   </TooltipTrigger>
                   <TooltipContent className="max-w-xs">
                     {beeTooltipText(member, digest?.summary)}
+                    {isSubthread ? " · double-click to open" : ""}
                   </TooltipContent>
                 </Tooltip>
               );
@@ -3031,7 +3474,7 @@ export function HexHiveMap({
         </div>
       </div>
 
-      {/* Compact Legend Strip (Live States + Semantic Chamber Role Colors) */}
+      {/* Compact Legend Strip */}
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-0.5 text-[10px] text-muted-foreground">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <span className="inline-flex items-center gap-1">
@@ -3047,27 +3490,20 @@ export function HexHiveMap({
             Waiting
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-emerald-500/80 ring-1 ring-emerald-300/60" />
+            <span className="h-2 w-2 rounded-full bg-amber-300/90 ring-1 ring-amber-200/70" />
             Done
           </span>
-          <span className="text-border" aria-hidden="true">
-            |
-          </span>
-          {(
-            [
-              ["#F5B83D", "Queen"],
-              ["#FB923C", "Build"],
-              ["#34D399", "Verify"],
-              ["#38BDF8", "Research"],
-              ["#C084FC", "Design"],
-              ["#94A3B8", "Watch"],
-            ] as const
-          ).map(([col, lbl]) => (
-            <span key={lbl} className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: col }} />
-              {lbl}
-            </span>
-          ))}
+          {data.hasSubthreads && (
+            <>
+              <span className="text-border" aria-hidden="true">
+                |
+              </span>
+              <span className="inline-flex items-center gap-1 text-amber-200/85">
+                <span className="h-2 w-2 rounded-full bg-amber-400 ring-1 ring-amber-200/50" />
+                Bumblebee = Subthread
+              </span>
+            </>
+          )}
         </div>
         <span className="text-muted-foreground/80">
           Click cell or bee to inspect{canPan ? " · drag to pan" : ""}
@@ -3083,7 +3519,7 @@ export function HexHiveMap({
                 {selectedGroupSummary.accent && (
                   <span
                     className="h-2.5 w-2.5 shrink-0 rounded-full ring-2 ring-background"
-                    style={{ backgroundColor: selectedGroupSummary.accent }}
+                    style={{ backgroundColor: "#F5B83D" }}
                   />
                 )}
                 <span className="font-semibold text-foreground">{selectedGroupSummary.title}</span>
@@ -3099,7 +3535,9 @@ export function HexHiveMap({
                   variant="outline"
                   className="border-amber-500/35 bg-amber-500/12 px-1.5 py-0 text-[10px] font-medium text-amber-300"
                 >
-                  {selectedGroupSummary.done}/{selectedGroupSummary.total} done
+                  {selectedGroupSummary.total > 0
+                    ? `${selectedGroupSummary.done}/${selectedGroupSummary.total} done`
+                    : cellStatusPillLabel(selectedGroupParts[0]!)}
                 </Badge>
                 <Badge
                   variant="outline"
@@ -3147,6 +3585,7 @@ export function HexHiveMap({
                 const hasErr = Boolean(b.lastError) && !b.killed;
                 const digest = digests.get(b.name);
                 const isBeeSel = selectedAgent === b.name;
+                const { species, harnessProvider } = memberSpeciesAndProvider(b, providersById);
                 return (
                   <button
                     key={b.name}
@@ -3158,10 +3597,19 @@ export function HexHiveMap({
                         : "border-border/70 bg-background/60 hover:border-amber-500/40 hover:bg-accent/50"
                     }`}
                   >
-                    <PixelBee name={b.name} state={st} size="xs" hasError={hasErr} />
+                    <PixelBee
+                      name={b.name}
+                      state={st}
+                      size="xs"
+                      species={species}
+                      harnessProvider={harnessProvider}
+                      hasError={hasErr}
+                    />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1.5">
-                        <span className="truncate font-medium text-foreground">@{b.name}</span>
+                        <span className="truncate font-medium text-foreground">
+                          {species === "bumblebee" ? b.name : `@${b.name}`}
+                        </span>
                         <Badge
                           variant="outline"
                           className={`shrink-0 px-1.5 py-0 text-[9.5px] font-medium ${statusBadgeClass(st, hasErr)}`}

@@ -60,8 +60,12 @@ test("built-in skins validate cleanly and match golden-honeycomb palette faithfu
   assert.equal(GOLDEN_HONEYCOMB_SKIN.emptyCells.stroke, "#B88234");
   assert.deepEqual(GOLDEN_HONEYCOMB_SKIN.activeCells.queen, ["#3D2910", "#5E401A"]);
   assert.deepEqual(GOLDEN_HONEYCOMB_SKIN.activeCells.busy, ["#362611", "#543C1C"]);
-  assert.deepEqual(GOLDEN_HONEYCOMB_SKIN.activeCells.done, ["#1E3828", "#2F553E"]);
-  assert.deepEqual(GOLDEN_HONEYCOMB_SKIN.activeCells.bad, ["#351818", "#542626"]);
+  assert.deepEqual(GOLDEN_HONEYCOMB_SKIN.activeCells.done, ["#332411", "#4F381B"]);
+  assert.deepEqual(GOLDEN_HONEYCOMB_SKIN.activeCells.bad, ["#342016", "#4E3020"]);
+  for (const hex of GOLDEN_HONEYCOMB_SKIN.activeCells.done) {
+    const [r, g, b] = parseHexRgb(hex);
+    assert.ok(r > g && g > b, `Expected warm amber-wax done cell body, got ${hex}`);
+  }
   assert.deepEqual(GOLDEN_HONEYCOMB_SKIN.activeCells.honeyDripStops, [
     "#5C2708",
     "#CC7416",
@@ -70,6 +74,44 @@ test("built-in skins validate cleanly and match golden-honeycomb palette faithfu
   assert.equal(GOLDEN_HONEYCOMB_SKIN.bees.defaultBrightness, 1);
   assert.equal(GOLDEN_HONEYCOMB_SKIN.bees.defaultSaturation, 1);
   assert.equal(GOLDEN_HONEYCOMB_SKIN.bees.defaultHueShift, 0);
+
+  // Concave optics: honey center glow is richer/brighter than recessed outer perimeter walls
+  assert.ok(
+    luma(GOLDEN_HONEYCOMB_SKIN.activeCells.honeyCore) >
+      luma(GOLDEN_HONEYCOMB_SKIN.activeCells.honeyEdge),
+  );
+  assert.ok(
+    luma(GOLDEN_HONEYCOMB_SKIN.activeCells.honeyFullCore) >
+      luma(GOLDEN_HONEYCOMB_SKIN.activeCells.honeyFullEdge),
+  );
+  assert.ok(
+    luma(CYBER_AMBER_SKIN.activeCells.honeyCore) > luma(CYBER_AMBER_SKIN.activeCells.honeyEdge),
+  );
+
+  // All built-in skins must drip pure golden honey (no cyan/green hues in honeyDripStops)
+  for (const skin of BUILTIN_HIVE_SKINS) {
+    for (const hex of skin.activeCells.honeyDripStops) {
+      const [r, g, b] = parseHexRgb(hex);
+      assert.ok(r > g && g > b, `Expected pure honey drip stop in ${skin.id}, got ${hex}`);
+    }
+  }
+
+  // Cyber Amber keeps all active chamber bodies in unified warm amber beeswax
+  // and keeps bee hoverGlow + sparkColors warm (no cyan/greenish glow on golden honey)
+  for (const tone of ["queen", "busy", "warn", "done", "bad", "idle", "sel"] as const) {
+    for (const hex of CYBER_AMBER_SKIN.activeCells[tone]) {
+      const [r, g, b] = parseHexRgb(hex);
+      assert.ok(r > g && g > b, `Expected warm amber-wax Cyber Amber ${tone} stop, got ${hex}`);
+    }
+  }
+  for (const hex of CYBER_AMBER_SKIN.bees.sparkColors) {
+    const [r, g, b] = parseHexRgb(hex);
+    assert.ok(r >= g && g > b, `Expected warm spark color on Cyber Amber, got ${hex}`);
+  }
+  assert.ok(
+    !CYBER_AMBER_SKIN.bees.hoverGlow.includes("34, 211, 238"),
+    "Cyber Amber bee hover glow must not be cyan",
+  );
 
   // Thematic properties of Lunar Craters and Cyber Amber
   assert.equal(LUNAR_CRATERS_SKIN.surfacePattern, "lunar-craters");

@@ -48,7 +48,7 @@ export function classifyCellRole(
   groupId?: string,
 ): { category: HiveCellCategory; accent: string } {
   if (
-    bees.some((b) => b.role === "coordinator" || b.name.toLowerCase() === "coordinator") ||
+    bees.some((b) => b.role === "coordinator" || b.role === "hub" || b.name.toLowerCase() === "coordinator") ||
     (bees.length === 0 && /^(?:queen|coordinator)$/i.test(title.trim()))
   ) {
     return { category: "queen", accent: QUEEN_CELL_ACCENT };
@@ -119,6 +119,13 @@ export function resolveBeeState(member: SwarmMember): BeeVisualState {
 export function formatBeeStatusText(member: SwarmMember): string {
   if (member.lastError && !member.killed) return "error";
   const st = resolveBeeState(member);
+  if (member.kind === "bb-thread") {
+    if (st === "stopped") return "archived";
+    if (st === "working") return "working";
+    if (st === "thinking") return "thinking";
+    if (member.wakeMode === "mentions") return "needs input";
+    return "ready";
+  }
   if (st === "stopped") return "done";
   if (st === "working") return "working";
   if (st === "thinking") return "thinking";
@@ -346,6 +353,12 @@ export interface HiveCell {
   cellAccent: string;
   /** Shared semantic accent color for multi-cell glued groups (null for solo cells). */
   groupAccent: string | null;
+  /** True when all assigned members are passive observers (e.g. Monitor) excluded from task counts. */
+  isObserverOnly?: boolean;
+  /** True for a dedicated BB subthread hub orchestrator chamber in hybrid hives. */
+  isHubOrchestrator?: boolean;
+  /** Source runtime of members in this chamber. */
+  cellSource?: "swarm" | "bb-thread" | "mixed";
   title: string;
   goal: string | null;
   bees: SwarmMember[];
@@ -468,7 +481,27 @@ export function sortBeesByPriority(bees: readonly SwarmMember[]): SwarmMember[] 
   return [...bees].sort((a, b) => beePriorityRank(a) - beePriorityRank(b) || a.name.localeCompare(b.name));
 }
 
-function cellTone(bees: readonly SwarmMember[], done: number, total: number): HiveCellTone {
+export type HiveCellSource = "swarm" | "bb-thread" | "mixed";
+
+function deriveCellSource(bees: readonly SwarmMember[]): HiveCellSource {
+  let hasSwarm = false;
+  let hasThread = false;
+  for (const b of bees) {
+    if (b.kind === "bb-thread") hasThread = true;
+    else hasSwarm = true;
+  }
+  if (hasSwarm && hasThread) return "mixed";
+  return hasThread ? "bb-thread" : "swarm";
+}
+
+function cellTone(
+  bees: readonly SwarmMember[],
+  done: number,
+  total: number,
+  isObserverOnly = false,
+  cellSource: HiveCellSource = "swarm",
+  isHubOrchestrator = false,
+): HiveCellTone {
   if (bees.some((b) => Boolean(b.lastError) && !b.killed)) return "bad";
   if (
     bees.some((b) => {
@@ -478,7 +511,14 @@ function cellTone(bees: readonly SwarmMember[], done: number, total: number): Hi
   ) {
     return "busy";
   }
-  if (bees.some((b) => resolveBeeState(b) === "waiting")) return "warn";
+  if (isHubOrchestrator) return "idle";
+  if (bees.some((b) => resolveBeeState(b) === "waiting")) {
+    if (cellSource === "bb-thread" && !isObserverOnly && bees.some((b) => (b.steps ?? 0) > 0)) {
+      return "warn";
+    }
+    return "warn";
+  }
+  if (isObserverOnly) return "idle";
   if (total > 0 && done >= total) return "done";
   return "idle";
 }
@@ -490,6 +530,9 @@ interface RawGroupCell {
   bees: SwarmMember[];
   total: number;
   done: number;
+  isObserverOnly?: boolean;
+  isHubOrchestrator?: boolean;
+  cellSource?: HiveCellSource;
 }
 
 function splitIntoBalancedGluedCells(
@@ -502,9 +545,15 @@ function splitIntoBalancedGluedCells(
     const sorted = sortBeesByPriority(grp.bees);
     const chunkCount = Math.max(1, Math.ceil(sorted.length / MAX_BEES_PER_CELL));
     const { category: cellCategory, accent: cellAccent } = classifyCellRole(grp.title, sorted, grp.id);
+    const observerOnly = grp.isObserverOnly ?? (sorted.length > 0 && sorted.every(isObserverMember));
+    const isHubOrchestrator = Boolean(grp.isHubOrchestrator);
+    const cellSource = grp.cellSource ?? deriveCellSource(sorted);
+    const suppressTaskCount = observerOnly || cellSource === "bb-thread" || isHubOrchestrator;
 
     if (chunkCount === 1) {
       const honey = computeHoneyMetrics(sorted, messages, grp.done);
+      const total = suppressTaskCount ? 0 : grp.total;
+      const done = suppressTaskCount ? 0 : grp.done;
       out.push({
         id: grp.id,
         groupId: grp.id,
@@ -514,12 +563,15 @@ function splitIntoBalancedGluedCells(
         cellCategory,
         cellAccent,
         groupAccent: null,
+        isObserverOnly: observerOnly,
+        isHubOrchestrator,
+        cellSource,
         title: grp.title,
         goal: grp.goal,
         bees: sorted,
-        total: grp.total,
-        done: grp.done,
-        tone: cellTone(sorted, grp.done, grp.total),
+        total,
+        done,
+        tone: cellTone(sorted, done, total, observerOnly, cellSource, isHubOrchestrator),
         honey,
       });
       continue;
@@ -533,8 +585,10 @@ function splitIntoBalancedGluedCells(
       const size = baseSize + (partIdx < remainder ? 1 : 0);
       const partBees = sorted.slice(offset, offset + size);
       offset += size;
-      const partDone = partBees.filter((b) => resolveBeeState(b) === "stopped").length;
-      const partTotal = partBees.length;
+      const partDone = suppressTaskCount
+        ? 0
+        : partBees.filter((b) => resolveBeeState(b) === "stopped").length;
+      const partTotal = suppressTaskCount ? 0 : partBees.length;
       const honey = computeHoneyMetrics(partBees, messages, partDone);
       out.push({
         id: partIdx === 0 ? grp.id : `${grp.id}__part${partIdx + 1}`,
@@ -545,12 +599,15 @@ function splitIntoBalancedGluedCells(
         cellCategory,
         cellAccent,
         groupAccent: cellAccent,
+        isObserverOnly: observerOnly,
+        isHubOrchestrator,
+        cellSource,
         title: grp.title,
         goal: grp.goal,
         bees: partBees,
         total: partTotal,
         done: partDone,
-        tone: cellTone(partBees, partDone, partTotal),
+        tone: cellTone(partBees, partDone, partTotal, observerOnly, cellSource, isHubOrchestrator),
         honey,
       });
     }
@@ -575,6 +632,7 @@ function groupLooseWorkers(
   workers: readonly SwarmMember[],
   fallbackTitle: string,
   planTasks?: Readonly<Record<string, string>>,
+  idPrefix = "",
 ): RawGroupCell[] {
   const byNumbered = new Map<string, SwarmMember[]>();
   for (const worker of workers) {
@@ -595,7 +653,7 @@ function groupLooseWorkers(
     for (const m of sorted) groupedNames.add(m.name);
     const done = sorted.filter((b) => resolveBeeState(b) === "stopped").length;
     cells.push({
-      id: `_pool_${prefix}`,
+      id: `${idPrefix}_pool_${prefix}`,
       title: `${formatPoolTitle(prefix)} pool`,
       goal: `${sorted.length} parallel ${prefix} workers`,
       bees: sorted,
@@ -620,7 +678,7 @@ function groupLooseWorkers(
     for (const m of sorted) groupedNames.add(m.name);
     const done = sorted.filter((b) => resolveBeeState(b) === "stopped").length;
     cells.push({
-      id: `_domain_${dom}`,
+      id: `${idPrefix}_domain_${dom}`,
       title: formatPoolTitle(dom),
       goal: `${sorted.length} ${dom} agents`,
       bees: sorted,
@@ -651,9 +709,9 @@ function groupLooseWorkers(
     } else if (specialists.length <= 16) {
       for (const spec of specialists) {
         const done = resolveBeeState(spec) === "stopped" ? 1 : 0;
-        const taskHint = planTasks?.[spec.name] ?? null;
+        const taskHint = planTasks?.[spec.name] ?? spec.displayTitle ?? null;
         cells.push({
-          id: `_role_${spec.name}`,
+          id: `${idPrefix}_role_${spec.name}`,
           title: formatPoolTitle(spec.name),
           goal: taskHint,
           bees: [spec],
@@ -664,7 +722,7 @@ function groupLooseWorkers(
     } else {
       const done = specialists.filter((b) => resolveBeeState(b) === "stopped").length;
       cells.push({
-        id: "_other",
+        id: `${idPrefix}_other`,
         title: fallbackTitle === "__solo__" ? "Specialists" : fallbackTitle,
         goal: null,
         bees: specialists,
@@ -675,14 +733,14 @@ function groupLooseWorkers(
   }
 
   if (observers.length > 0) {
-    const done = observers.filter((b) => resolveBeeState(b) === "stopped").length;
     cells.push({
-      id: "_observers",
+      id: `${idPrefix}_observers`,
       title: observers.length === 1 ? formatPoolTitle(observers[0]!.name) : "Hive Watch",
       goal: "Swarm health & board observer",
       bees: observers,
-      total: observers.length,
-      done,
+      total: 0,
+      done: 0,
+      isObserverOnly: true,
     });
   }
 
@@ -708,6 +766,10 @@ function collectPlannedWorkerKeys(data: SwarmBoardSnapshot): Set<string> {
   return keys;
 }
 
+export function isHubMember(m: SwarmMember): boolean {
+  return m.role === "hub";
+}
+
 function isObserverMember(member: SwarmMember): boolean {
   return (
     ROLE_OBSERVER_RE.test(member.name) ||
@@ -722,26 +784,55 @@ function isObserverMember(member: SwarmMember): boolean {
  * single-sprint completed swarms keep showing all their bees.
  */
 export function getArchivedUnplannedWorkerNames(data: SwarmBoardSnapshot): Set<string> {
-  const taskWorkers = data.members.filter(
+  const archivedSubthreads = data.members
+    .filter(
+      (m) =>
+        m.kind === "bb-thread" &&
+        m.role !== "coordinator" &&
+        m.name !== "coordinator" &&
+        !isHubMember(m) &&
+        resolveBeeState(m) === "stopped",
+    )
+    .map((m) => m.name);
+  const hasLiveSubthreads = data.members.some(
     (m) =>
+      m.kind === "bb-thread" &&
       m.role !== "coordinator" &&
       m.name !== "coordinator" &&
+      !isHubMember(m) &&
+      resolveBeeState(m) !== "stopped",
+  );
+
+  const swarmWorkers = data.members.filter(
+    (m) =>
+      m.kind !== "bb-thread" &&
+      m.role !== "coordinator" &&
+      m.name !== "coordinator" &&
+      !isHubMember(m) &&
       !isObserverMember(m),
   );
-  if (taskWorkers.length === 0) return new Set();
 
-  const allKilledNames = () =>
-    taskWorkers.filter((w) => resolveBeeState(w) === "stopped").map((w) => w.name);
+  const addArchivedSubthreads = (set: Set<string>): Set<string> => {
+    if (hasLiveSubthreads) {
+      for (const n of archivedSubthreads) set.add(n);
+    }
+    return set;
+  };
+
+  if (swarmWorkers.length === 0) return addArchivedSubthreads(new Set());
+
+  const allKilledSwarmNames = () =>
+    swarmWorkers.filter((w) => resolveBeeState(w) === "stopped").map((w) => w.name);
 
   if (!data.plan || data.plan.threads.length === 0) {
-    const hasLiveTaskWorker = taskWorkers.some((w) => resolveBeeState(w) !== "stopped");
-    return hasLiveTaskWorker ? new Set(allKilledNames()) : new Set();
+    const hasLiveSwarmWorker = swarmWorkers.some((w) => resolveBeeState(w) !== "stopped");
+    return addArchivedSubthreads(hasLiveSwarmWorker ? new Set(allKilledSwarmNames()) : new Set());
   }
 
   const plannedKeys = collectPlannedWorkerKeys(data);
   if (plannedKeys.size === 0) {
-    const hasLiveTaskWorker = taskWorkers.some((w) => resolveBeeState(w) !== "stopped");
-    return hasLiveTaskWorker ? new Set(allKilledNames()) : new Set();
+    const hasLiveSwarmWorker = swarmWorkers.some((w) => resolveBeeState(w) !== "stopped");
+    return addArchivedSubthreads(hasLiveSwarmWorker ? new Set(allKilledSwarmNames()) : new Set());
   }
 
   let hasMatchedPlanned = false;
@@ -749,7 +840,7 @@ export function getArchivedUnplannedWorkerNames(data: SwarmBoardSnapshot): Set<s
   let hasLiveUnplanned = false;
   const unplannedKilled: string[] = [];
 
-  for (const member of taskWorkers) {
+  for (const member of swarmWorkers) {
     const lowerName = member.name.toLowerCase();
     const prefix = numberedGroupPrefix(member.name);
     const inPlan = plannedKeys.has(lowerName) || (prefix !== null && plannedKeys.has(prefix));
@@ -769,12 +860,16 @@ export function getArchivedUnplannedWorkerNames(data: SwarmBoardSnapshot): Set<s
   // If every worker in plan.json is already stopped/killed while newer unplanned workers are live,
   // treat all killed task workers (including stale-plan ones) as archived from an earlier sprint.
   if (hasMatchedPlanned && !hasLivePlanned && hasLiveUnplanned) {
-    return new Set(allKilledNames());
+    return addArchivedSubthreads(new Set(allKilledSwarmNames()));
   }
 
-  if (!hasMatchedPlanned || unplannedKilled.length === 0) return new Set();
-  if (!hasLivePlanned && unplannedKilled.length < 3) return new Set();
-  return new Set(unplannedKilled);
+  if (!hasMatchedPlanned || unplannedKilled.length === 0) {
+    return addArchivedSubthreads(new Set());
+  }
+  if (!hasLivePlanned && unplannedKilled.length < 3) {
+    return addArchivedSubthreads(new Set());
+  }
+  return addArchivedSubthreads(new Set(unplannedKilled));
 }
 
 export function countArchivedUnplannedWorkers(data: SwarmBoardSnapshot): number {
@@ -788,8 +883,18 @@ export function buildHiveCells(
   const archivedNames = options?.hideArchivedUnplanned
     ? getArchivedUnplannedWorkerNames(data)
     : new Set<string>();
+  const hubMembers = data.members.filter(isHubMember);
+  const hubGroups: RawGroupCell[] = hubMembers.map((hub) => ({
+    id: hubMembers.length === 1 ? "bb__hub" : `bb__hub_${hub.name}`,
+    title: hub.displayTitle ?? "Main Thread",
+    goal: "BB Subthreads Orchestrator",
+    bees: [hub],
+    total: 0,
+    done: 0,
+    isHubOrchestrator: true,
+  }));
   const workers = data.members.filter(
-    (m) => m.role !== "coordinator" && m.name !== "coordinator",
+    (m) => m.role !== "coordinator" && m.name !== "coordinator" && !isHubMember(m),
   );
   const wsById = new Map((data.workstreams ?? []).map((w) => [w.id, w]));
 
@@ -829,35 +934,57 @@ export function buildHiveCells(
       home.bees.push(worker);
     }
 
-    const rawGroups: RawGroupCell[] = threadDefs
-      .filter((td) => !(archivedNames.size > 0 && td.archivedMatched > 0 && td.bees.length === 0))
-      .map(({ group, wsList, bees }) => {
-        const sortedBees = sortBeesByPriority(bees);
-        const total = wsList.length > 0 ? wsList.length : Math.max(sortedBees.length, group.tasks.length);
-        const done =
-          wsList.length > 0
-            ? wsList.filter((w) => w.state === "done").length
-            : sortedBees.filter((b) => resolveBeeState(b) === "stopped").length;
-        return {
-          id: group.id,
-          title: group.title,
-          goal: group.goal,
-          bees: sortedBees,
-          total,
-          done,
-        };
-      });
+    const rawGroups: RawGroupCell[] = [
+      ...hubGroups,
+      ...threadDefs
+        .filter((td) => !(archivedNames.size > 0 && td.archivedMatched > 0 && td.bees.length === 0))
+        .map(({ group, wsList, bees }) => {
+          const sortedBees = sortBeesByPriority(bees);
+          const allObservers = sortedBees.length > 0 && sortedBees.every(isObserverMember);
+          const total = allObservers
+            ? 0
+            : wsList.length > 0
+              ? wsList.length
+              : Math.max(sortedBees.length, group.tasks.length);
+          const done = allObservers
+            ? 0
+            : wsList.length > 0
+              ? wsList.filter((w) => w.state === "done").length
+              : sortedBees.filter((b) => resolveBeeState(b) === "stopped").length;
+          return {
+            id: group.id,
+            title: group.title,
+            goal: group.goal,
+            bees: sortedBees,
+            total,
+            done,
+            isObserverOnly: allObservers,
+          };
+        }),
+    ];
 
     const unassigned = workers.filter((w) => !assigned.has(w.name) && !archivedNames.has(w.name));
-    if (unassigned.length > 0) {
-      rawGroups.push(...groupLooseWorkers(unassigned, "Other workers", data.plan.tasks));
+    const unassignedSwarm = unassigned.filter((w) => w.kind !== "bb-thread");
+    const unassignedThreads = unassigned.filter((w) => w.kind === "bb-thread");
+    if (unassignedSwarm.length > 0) {
+      rawGroups.push(...groupLooseWorkers(unassignedSwarm, "Other workers", data.plan.tasks));
+    }
+    if (unassignedThreads.length > 0) {
+      rawGroups.push(...groupLooseWorkers(unassignedThreads, "Subthreads", undefined, "bb_"));
     }
     return splitIntoBalancedGluedCells(rawGroups, data.messages);
   }
 
-  // Without plan.json: grow chambers from numbered pools, domain squads, and distinct specialist roles.
+  // Without plan.json: grow chambers separately for swarm pools/specialists and BB subthreads.
   const visibleWorkers = archivedNames.size > 0 ? workers.filter((w) => !archivedNames.has(w.name)) : workers;
-  const pooledCells = groupLooseWorkers(visibleWorkers, "__solo__", undefined);
+  const visibleSwarm = visibleWorkers.filter((w) => w.kind !== "bb-thread");
+  const visibleThreads = visibleWorkers.filter((w) => w.kind === "bb-thread");
+
+  const threadCells =
+    visibleThreads.length > 0 ? groupLooseWorkers(visibleThreads, "Subthreads", undefined, "bb_") : [];
+
+  const pooledCells =
+    visibleSwarm.length > 0 ? groupLooseWorkers(visibleSwarm, "__solo__", undefined) : [];
   const dedicatedCells = pooledCells.filter((c) => c.id !== "_other");
   const soloWorkers = pooledCells.find((c) => c.id === "_other")?.bees ?? [];
 
@@ -888,7 +1015,10 @@ export function buildHiveCells(
       };
     });
 
-  return splitIntoBalancedGluedCells([...dedicatedCells, ...statusGroups], data.messages);
+  return splitIntoBalancedGluedCells(
+    [...hubGroups, ...dedicatedCells, ...statusGroups, ...threadCells],
+    data.messages,
+  );
 }
 
 function estimateCharWidthPx(ch: string, fontSizePx: number): number {
@@ -1239,20 +1369,30 @@ export function computeHiveLayout({
 
   const maxFitR = safeWidth >= 820 ? 128 : safeWidth >= 600 ? 114 : safeWidth >= 420 ? 96 : 80;
   const sidePad = safeWidth < 360 ? 20 : 32;
-  const rawFit = (safeWidth - sidePad) / spanX - 3.5;
-  const Rfit = Math.max(20, Math.min(maxFitR, rawFit));
-  const zmax = Math.max(1.85, Number((122 / Rfit).toFixed(2)));
+  const gapForRadius = (radius: number) => (radius < 34 ? 3 : radius < 54 ? 4 : radius < 86 ? 6 : 8);
+  const rawG = Math.max(12, (safeWidth - sidePad) / spanX);
+  const estGap = gapForRadius(rawG);
+  const rawFit = Math.floor((rawG - estGap / 2) * 10) / 10;
+  const minFitR = zoomScale <= 1.001 ? 12 : 20;
+  const Rfit = Math.max(minFitR, Math.min(maxFitR, rawFit));
+  const zmax = Math.max(1.85, Number((122 / Math.max(20, Rfit)).toFixed(2)));
   const clampedZoom = Math.max(0.7, Math.min(zmax, zoomScale));
-  const R = Math.min(148, Rfit * clampedZoom);
-  const gap = R < 34 ? 3 : R < 54 ? 4 : R < 86 ? 6 : 8;
-  const G = R + gap / 2;
+  let R = Math.min(148, Rfit * clampedZoom);
+  let gap = gapForRadius(R);
+  let G = R + gap / 2;
+  if (clampedZoom <= 1.001 && Math.ceil(spanX * G + sidePad) > safeWidth) {
+    const maxAllowedG = Math.max(12, (safeWidth - sidePad) / spanX);
+    R = Math.max(10, Math.floor((maxAllowedG - gap / 2) * 10) / 10);
+    gap = gapForRadius(R);
+    G = R + gap / 2;
+  }
   const mode: HiveDisplayMode = R >= 92 ? "full" : R >= 58 ? "mid" : "tiny";
 
   const padTop = safeWidth < 360 ? 26 : 38;
   const padBottom = safeWidth < 360 ? 20 : 26;
   const clusterW = Math.ceil(spanX * G + sidePad);
   const clusterH = Math.ceil(spanY * G + padTop + padBottom);
-  const stageW = Math.max(safeWidth, clusterW);
+  const stageW = clampedZoom <= 1.001 ? safeWidth : Math.max(safeWidth, clusterW);
   const minH = safeWidth >= 720 ? 340 : 244;
   const stageH = Math.max(minH, clusterH);
 
@@ -1289,10 +1429,10 @@ export function computeHiveLayout({
     doneTasks: totalDone,
   };
 
+  const qSize: BeeSpriteSize =
+    R >= 96 ? "queen" : R >= 68 ? "queen-md" : R >= 42 ? "queen-sm" : "queen-xs";
   const bees = new Map<string, PositionedBee>();
   if (coordinator) {
-    const qSize: BeeSpriteSize =
-      R >= 96 ? "queen" : R >= 68 ? "queen-md" : R >= 42 ? "queen-sm" : "queen-xs";
     bees.set(coordinator.name, {
       x: ox,
       y: oy - (R >= 96 ? R * 0.14 : R >= 68 ? R * 0.12 : R >= 42 ? R * 0.04 : 0),
@@ -1344,7 +1484,22 @@ export function computeHiveLayout({
     const beeZoneH = Math.max(20, beeBot - beeTop);
     const beeMidY = (beeTop + beeBot) / 2;
 
-    if (cell.bees.length > 0) {
+    if (cell.isHubOrchestrator && cell.bees.length > 0) {
+      const hub = cell.bees[0]!;
+      bees.set(hub.name, {
+        x: cx,
+        y: mode === "tiny" ? cy + R * 0.1 : beeTop + beeZoneH * 0.52,
+        member: hub,
+        queen: true,
+        size: qSize,
+        showLabel: false,
+        maxLabelWidth: Math.floor(R * 1.1),
+        cellId: cell.id,
+        cellAccent: QUEEN_CELL_ACCENT,
+        groupId: cell.groupId,
+        groupSize: 1,
+      });
+    } else if (cell.bees.length > 0) {
       if (mode === "tiny") {
         if (R >= 28) {
           const first = cell.bees[0]!;
@@ -1630,7 +1785,7 @@ export interface HiveLink {
 const WAIT_ASK_RE = /\?|could you|can you|please|ping me|waiting on|подтверди|проверь|глянь/i;
 const LEADING_STATUS_DONE_RE = /^(?:(?:@[a-z0-9][a-z0-9_-]*[\s,:–—-]*)*)(?:\*\*|\*|_)*\[done\]/i;
 const LEADING_STATUS_STALL_RE = /^(?:(?:@[a-z0-9][a-z0-9_-]*[\s,:–—-]*)*)(?:\*\*|\*|_)*\[stall\]/i;
-const MAX_BEAM_LINKS = 10;
+const MAX_BEAM_LINKS = 16;
 const LIVE_EXCHANGE_WINDOW_MS = 90_000;
 
 /**
@@ -1718,7 +1873,7 @@ export function computeHiveLinks(
   const memberByName = new Map(data.members.map((m) => [m.name, m]));
   const coordNames = new Set(
     data.members
-      .filter((m) => m.role === "coordinator" || m.name === "coordinator")
+      .filter((m) => m.role === "coordinator" || m.name === "coordinator" || m.role === "hub")
       .map((m) => m.name),
   );
   const resolveFromColor = (fromName: string): string => {
@@ -1738,12 +1893,44 @@ export function computeHiveLinks(
     }
   }
 
-  const recentMsgs = data.messages.slice(-16).reverse();
+  const RECENT_HISTORY_WINDOW = 16;
+  const ACTIVE_LOOKBACK_WINDOW = 48;
+  const subthreadMsgs = data.messages.filter((m) => m.channel === "subthread");
+  const nativeMsgs = data.messages.filter((m) => m.channel !== "subthread");
+  const recentHistorySeqs = new Set<number>();
+  let recentMsgs: SwarmMessage[];
+  if (subthreadMsgs.length > 0 && nativeMsgs.length > 0) {
+    for (const msg of [...nativeMsgs.slice(-RECENT_HISTORY_WINDOW), ...subthreadMsgs.slice(-RECENT_HISTORY_WINDOW)]) {
+      recentHistorySeqs.add(msg.seq);
+    }
+    const seenSeq = new Set<number>();
+    const combined: SwarmMessage[] = [];
+    for (const msg of [...nativeMsgs.slice(-ACTIVE_LOOKBACK_WINDOW), ...subthreadMsgs.slice(-ACTIVE_LOOKBACK_WINDOW)]) {
+      if (seenSeq.has(msg.seq)) continue;
+      seenSeq.add(msg.seq);
+      combined.push(msg);
+    }
+    combined.sort((a, b) => b.seq - a.seq);
+    recentMsgs = combined;
+  } else {
+    for (const msg of data.messages.slice(-RECENT_HISTORY_WINDOW)) {
+      recentHistorySeqs.add(msg.seq);
+    }
+    recentMsgs = data.messages.slice(-ACTIVE_LOOKBACK_WINDOW).reverse();
+  }
+  const MAX_HISTORICAL_LINKS = 24;
   const latestTargetedSeq = new Map<string, number>();
-  let beamCount = 0;
+  let activeBeamCount = 0;
+  let historicalBeamCount = 0;
 
-  for (let recencyIdx = 0; recencyIdx < recentMsgs.length && beamCount < MAX_BEAM_LINKS; recencyIdx += 1) {
+  for (
+    let recencyIdx = 0;
+    recencyIdx < recentMsgs.length &&
+    (activeBeamCount < MAX_BEAM_LINKS || historicalBeamCount < MAX_HISTORICAL_LINKS);
+    recencyIdx += 1
+  ) {
     const msg = recentMsgs[recencyIdx]!;
+    const inRecentHistory = recentHistorySeqs.has(msg.seq);
     const fromMember = memberByName.get(msg.agent);
     if (!fromMember || !beePositions.has(msg.agent)) continue;
     const fromIsCoord = coordNames.has(msg.agent);
@@ -1752,19 +1939,17 @@ export function computeHiveLinks(
     const ageMs = msgMs !== null ? Math.max(0, nowMs - msgMs) : null;
 
     for (const target of data.members) {
-      if (beamCount >= MAX_BEAM_LINKS) break;
+      if (activeBeamCount >= MAX_BEAM_LINKS && historicalBeamCount >= MAX_HISTORICAL_LINKS) break;
       if (target.name === msg.agent || !beePositions.has(target.name)) continue;
       if (!mentionsMemberOrGroup(msg.text, target.name)) continue;
 
       const pairKey = undirectedPairKey(msg.agent, target.name);
       if (seenUndirectedPairs.has(pairKey)) continue;
-      seenUndirectedPairs.add(pairKey);
 
       const toIsCoord = coordNames.has(target.name);
       const toState = resolveBeeState(target);
       const { intent, label } = classifyBeamIntent(msg, fromIsCoord, toIsCoord);
       const isLatestToTarget = !latestTargetedSeq.has(target.name);
-      if (isLatestToTarget) latestTargetedSeq.set(target.name, msg.seq);
 
       const targetDoneAfter = (latestDoneSeqByAgent.get(target.name) ?? -1) > msg.seq;
       const anyLive = fromState !== "stopped" || toState !== "stopped";
@@ -1783,26 +1968,49 @@ export function computeHiveLinks(
       const livePostingNow =
         isActiveBeeState(fromState) &&
         toState !== "stopped" &&
-        beamCount === 0 &&
+        activeBeamCount === 0 &&
         Boolean(fromMember.activity && /post|board|swarm/i.test(fromMember.activity)) &&
         (ageMs === null || ageMs <= LIVE_DISPATCH_WINDOW_MS);
 
       const active =
         anyLive && (recentLiveExchange || activeTaskInFlight || coordWorkingOnDone || livePostingNow);
 
-      links.push({
-        id: `beam-${msg.seq}-${msg.agent}-${target.name}`,
-        from: msg.agent,
-        to: target.name,
-        fromColor: resolveFromColor(msg.agent),
-        kind: "beam",
-        intent,
-        label,
-        active,
-        recency: beamCount,
-        seq: msg.seq,
-      });
-      beamCount += 1;
+      if (!active && !inRecentHistory) continue;
+
+      seenUndirectedPairs.add(pairKey);
+      if (isLatestToTarget) latestTargetedSeq.set(target.name, msg.seq);
+
+      if (active) {
+        if (activeBeamCount >= MAX_BEAM_LINKS) continue;
+        links.push({
+          id: `beam-${msg.seq}-${msg.agent}-${target.name}`,
+          from: msg.agent,
+          to: target.name,
+          fromColor: resolveFromColor(msg.agent),
+          kind: "beam",
+          intent,
+          label,
+          active: true,
+          recency: activeBeamCount,
+          seq: msg.seq,
+        });
+        activeBeamCount += 1;
+      } else {
+        if (historicalBeamCount >= MAX_HISTORICAL_LINKS) continue;
+        links.push({
+          id: `beam-${msg.seq}-${msg.agent}-${target.name}`,
+          from: msg.agent,
+          to: target.name,
+          fromColor: resolveFromColor(msg.agent),
+          kind: "beam",
+          intent,
+          label,
+          active: false,
+          recency: historicalBeamCount,
+          seq: msg.seq,
+        });
+        historicalBeamCount += 1;
+      }
     }
   }
 
@@ -1876,6 +2084,13 @@ export function buildBoardTickets(
     }
   }
   const allNames = [...knownByLower.values()];
+  const coordNames = new Set<string>(["coordinator"]);
+  for (const m of members) {
+    if (m.role === "coordinator" || m.name.toLowerCase() === "coordinator" || m.role === "hub") {
+      coordNames.add(m.name.toLowerCase());
+    }
+  }
+  const coordNameList = [...coordNames].map((lower) => knownByLower.get(lower) ?? lower);
 
   const extractWorkerTargets = (text: string, author: string): string[] => {
     if (BROADCAST_MENTION_RE.test(text)) return [];
@@ -1884,7 +2099,7 @@ export function buildBoardTickets(
     const authorLower = author.toLowerCase();
     for (const name of allNames) {
       const lower = name.toLowerCase();
-      if (lower === authorLower || lower === "coordinator" || seen.has(lower)) continue;
+      if (lower === authorLower || coordNames.has(lower) || seen.has(lower)) continue;
       if (swarmMentionPattern(name).test(text)) {
         seen.add(lower);
         found.push(name);
@@ -1898,10 +2113,11 @@ export function buildBoardTickets(
   const openByTarget = new Map<string, BoardTicket>();
 
   for (const msg of sorted) {
-    const isCoord = msg.agent.toLowerCase() === "coordinator";
+    const isCoord = coordNames.has(msg.agent.toLowerCase());
     const isDoneOrStall = isDoneStatusMessage(msg) || isStallStatusMessage(msg);
     const workerTargets = extractWorkerTargets(msg.text, msg.agent);
-    const mentionsCoord = !isCoord && swarmMentionPattern("coordinator").test(msg.text);
+    const mentionsCoord =
+      !isCoord && coordNameList.some((cName) => swarmMentionPattern(cName).test(msg.text));
     const isBrief = msg.kind === "brief";
 
     // 1. Explicit brief or single-target task assignment
@@ -2005,6 +2221,7 @@ export function classifyBoardTicketStatus(
     const st = resolveBeeState(target);
     if (st === "stopped") return "done";
     if (isTargetObserver && st === "waiting") return "note";
+    if (target.kind === "bb-thread" && st === "waiting" && ticket.replies.length > 0) return "done";
     if (st === "working" || st === "thinking" || st === "waiting") return "active";
   } else if (isTargetObserver) {
     return "note";

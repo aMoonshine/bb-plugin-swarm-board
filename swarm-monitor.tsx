@@ -8,10 +8,15 @@ import {
 import { swarmRpcContract } from "./swarm-contract.js";
 import {
   getSwarmSummary,
+  isSwarmDisabled,
+  isSwarmDocked,
+  isSwarmSidebarActive,
   notifyHostThreadChanged,
   subscribeSwarmStore,
   syncSidebarThreadTitles,
+  unifyOtherThreadsPanelWidthOverrides,
   upsertSwarmSummaries,
+  useSwarmDisabled,
 } from "./swarm-store.js";
 
 const SUMMARY_POLL_MS = 4500;
@@ -20,14 +25,16 @@ const STYLE_ID = "swarm-board-header-hex-style";
 const BTN_CLASS = "swarm-hdr-hex-btn";
 const ACTIVE_CLASS = "swarm-hdr-hex-active";
 const IDLE_CLASS = "swarm-hdr-hex-idle";
+const FOOTER_BTN_CLASS = "swarm-footer-hive-btn";
+const FOOTER_ACTIVE_CLASS = "swarm-footer-hive-active";
 const HIDDEN_CHILD_CLASS = "swarm-hdr-hex-hidden";
 const SVG_CLASS = "swarm-hdr-hex-svg";
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const HEADER_HEX_CSS = `
 @keyframes swarm-hdr-core-glow {
-  0%, 100% { opacity: 0.88; filter: drop-shadow(0 0 3px rgba(251, 191, 36, 0.72)); }
-  50% { opacity: 1; filter: drop-shadow(0 0 7px rgba(253, 224, 71, 0.98)); }
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 1; }
 }
 button.${BTN_CLASS} {
   gap: 0 !important;
@@ -87,6 +94,16 @@ button.${BTN_CLASS}.${ACTIVE_CLASS} .swarm-hdr-core {
   stroke-width: 1.1;
   animation: swarm-hdr-core-glow 2.2s ease-in-out infinite;
 }
+button.${FOOTER_BTN_CLASS} {
+  transition: color 150ms ease, background-color 150ms ease !important;
+}
+button.${FOOTER_BTN_CLASS}.${FOOTER_ACTIVE_CLASS} {
+  color: var(--sidebar-accent-foreground, var(--foreground)) !important;
+  background-color: var(--sidebar-accent, rgba(255, 255, 255, 0.08)) !important;
+}
+button.${FOOTER_BTN_CLASS}.${FOOTER_ACTIVE_CLASS} [data-icon-root] {
+  opacity: 1 !important;
+}
 `;
 
 function createFlatHexSvg(): SVGSVGElement {
@@ -118,9 +135,32 @@ function isSwarmHeaderButton(btn: HTMLButtonElement): boolean {
   }
   const text = btn.textContent?.replace(/\s+/g, " ").trim() ?? "";
   if (text !== "Swarm") return false;
-  if (btn.innerHTML.includes("swarm-board")) return true;
+  if (btn.querySelector('[data-icon="swarm-board/hive"], [data-plugin-icon-asset*="swarm-board"]')) {
+    return true;
+  }
   const hasIconEl = Boolean(btn.querySelector('svg, img, [style*="mask"]'));
   return hasIconEl && Boolean(btn.closest("header, [data-split-pane-id]"));
+}
+
+function findSwarmFooterButtons(): HTMLButtonElement[] {
+  const direct = document.querySelectorAll<HTMLButtonElement>(
+    'button[data-testid="plugin-sidebar-footer-item-swarm-board-swarm-hive"], button[aria-label="Swarm Hive"]',
+  );
+  if (direct.length > 0) return Array.from(direct);
+  const candidates = Array.from(
+    document.querySelectorAll<HTMLButtonElement>("aside button, nav button, footer button"),
+  );
+  const matched: HTMLButtonElement[] = [];
+  for (const btn of candidates) {
+    if (btn.closest('[role="menu"], [role="menuitem"], [data-bb-plugin="swarm-board"], [data-split-pane-id]')) {
+      continue;
+    }
+    const label = (btn.getAttribute("aria-label") ?? btn.getAttribute("title") ?? "").trim();
+    if (/^Swarm Hive(?:\s*\(.*\))?$/i.test(label)) {
+      matched.push(btn);
+    }
+  }
+  return matched;
 }
 
 function decorateSwarmHeaderButton(btn: HTMLButtonElement): void {
@@ -147,6 +187,7 @@ export function SwarmGlobalMonitor() {
   const { threadId } = useBbContext();
   const split = useSidebarSplitLayout();
   const rpc = useRpc<typeof swarmRpcContract>();
+  const disabled = useSwarmDisabled();
 
   const focusedThreadId = split?.panes.find((p) => p.isFocused)?.threadId ?? threadId ?? null;
   const focusedRef = useRef<string | null>(focusedThreadId);
@@ -175,6 +216,59 @@ export function SwarmGlobalMonitor() {
     paintRef.current();
   }, [focusedThreadId]);
 
+  useEffect(() => {
+    let draggingDivider = false;
+    let clearTimer: number | null = null;
+
+    const scheduleClearOthers = () => {
+      if (!isSwarmSidebarActive() && !isSwarmDocked()) return;
+      if (clearTimer !== null) window.clearTimeout(clearTimer);
+      // Wait for BB's own usePanelResizeSnap -> setPersistedWidthPercent to commit first,
+      // then remove stale per-thread overrides ONLY on OTHER threads so they inherit BB's new width.
+      clearTimer = window.setTimeout(() => {
+        clearTimer = null;
+        if (!isSwarmSidebarActive() && !isSwarmDocked()) return;
+        unifyOtherThreadsPanelWidthOverrides(focusedRef.current, {
+          promoteActiveOverrideToGlobal: false,
+        });
+      }, 60);
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Element)) return;
+      if (event.target.closest("[data-panel-resize-snap-handle]")) {
+        draggingDivider = true;
+      }
+    };
+
+    const onDragEnd = () => {
+      if (!draggingDivider) return;
+      draggingDivider = false;
+      scheduleClearOthers();
+    };
+
+    const onDblClick = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      if (event.target.closest("[data-panel-resize-snap-handle]")) {
+        scheduleClearOthers();
+      }
+    };
+
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointerup", onDragEnd, true);
+    window.addEventListener("pointercancel", onDragEnd, true);
+    window.addEventListener("mouseup", onDragEnd, true);
+    window.addEventListener("dblclick", onDblClick, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointerup", onDragEnd, true);
+      window.removeEventListener("pointercancel", onDragEnd, true);
+      window.removeEventListener("mouseup", onDragEnd, true);
+      window.removeEventListener("dblclick", onDblClick, true);
+      if (clearTimer !== null) window.clearTimeout(clearTimer);
+    };
+  }, []);
+
   const probeIds = useMemo(() => {
     const ids = new Set<string>();
     if (focusedThreadId) ids.add(focusedThreadId);
@@ -193,8 +287,10 @@ export function SwarmGlobalMonitor() {
   probeIdsRef.current = probeIds;
 
   useEffect(() => {
+    if (disabled) return;
     let active = true;
     const runProbe = () => {
+      if (isSwarmDisabled()) return;
       const ids = probeIdsRef.current;
       if (ids.length === 0) return;
       rpc
@@ -216,7 +312,7 @@ export function SwarmGlobalMonitor() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [rpc, probeIdsKey]);
+  }, [disabled, rpc, probeIdsKey]);
 
   useEffect(() => {
     let styleEl = document.getElementById(STYLE_ID) as HTMLStyleElement | null;
@@ -227,9 +323,25 @@ export function SwarmGlobalMonitor() {
       document.head.appendChild(styleEl);
     }
 
+    let paintTimer: number | null = null;
+    let paintRaf: number | null = null;
+
     const paint = () => {
-      const buttons = Array.from(document.querySelectorAll("button"));
-      for (const btn of buttons) {
+      const footerActive = isSwarmSidebarActive();
+      const footerBtns = findSwarmFooterButtons();
+      for (const btn of footerBtns) {
+        btn.classList.add(FOOTER_BTN_CLASS);
+        btn.classList.toggle(FOOTER_ACTIVE_CLASS, footerActive);
+      }
+
+      if (isSwarmDisabled()) return;
+
+      const headerButtons = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          `header button, [data-split-pane-id] button, button.${BTN_CLASS}`,
+        ),
+      );
+      for (const btn of headerButtons) {
         const matched = btn.classList.contains(BTN_CLASS) || isSwarmHeaderButton(btn);
         if (!matched) continue;
         btn.classList.add(BTN_CLASS);
@@ -247,19 +359,43 @@ export function SwarmGlobalMonitor() {
       }
     };
 
+    // Coalesce DOM mutations so streaming chat tokens never trigger per-mutation document scans.
+    const schedulePaint = () => {
+      if (paintTimer !== null || paintRaf !== null) return;
+      paintTimer = window.setTimeout(() => {
+        paintTimer = null;
+        paintRaf = window.requestAnimationFrame(() => {
+          paintRaf = null;
+          paint();
+        });
+      }, 140);
+    };
+
     paintRef.current = paint;
     const unsubStore = subscribeSwarmStore(paint);
-    const observer = new MutationObserver(paint);
+    const observer = new MutationObserver((records) => {
+      for (const rec of records) {
+        if (rec.addedNodes.length > 0 || rec.removedNodes.length > 0) {
+          schedulePaint();
+          return;
+        }
+      }
+    });
     observer.observe(document.body, { childList: true, subtree: true });
     paint();
 
     return () => {
       unsubStore();
       observer.disconnect();
+      if (paintTimer !== null) window.clearTimeout(paintTimer);
+      if (paintRaf !== null) window.cancelAnimationFrame(paintRaf);
       paintRef.current = () => {};
       document.querySelectorAll(`.${SVG_CLASS}`).forEach((el) => el.remove());
       document.querySelectorAll(`.${BTN_CLASS}`).forEach((el) => {
         el.classList.remove(BTN_CLASS, ACTIVE_CLASS, IDLE_CLASS);
+      });
+      document.querySelectorAll(`.${FOOTER_BTN_CLASS}`).forEach((el) => {
+        el.classList.remove(FOOTER_BTN_CLASS, FOOTER_ACTIVE_CLASS);
       });
       document.querySelectorAll(`.${HIDDEN_CHILD_CLASS}`).forEach((el) => {
         el.classList.remove(HIDDEN_CHILD_CLASS);

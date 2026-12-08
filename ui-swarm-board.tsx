@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Markdown,
+  experimental_ProviderIcon,
+  experimental_useProviders,
   experimental_useTabVisible,
   useBbNavigate,
   useRpc,
@@ -30,14 +32,21 @@ import {
 } from "./swarm-contract.js";
 import {
   getAllKnownSwarms,
+  getCachedSwarmSnapshot,
   getThreadDisplayTitle,
+  isSwarmDisabled,
   notifyHostThreadChanged,
   recordSwarmSnapshot,
   resolveDisplayedSwarmThreadId,
   selectSwarmInPanel,
   useSwarmStoreTick,
 } from "./swarm-store.js";
-import { beeDataUrl, beeTileStyle, PixelBee } from "./bee-sprites.js";
+import {
+  beeDataUrl,
+  beeTileStyle,
+  PixelBee,
+  type HarnessProviderMeta,
+} from "./bee-sprites.js";
 import {
   buildBoardTickets,
   buildHiveCells,
@@ -50,7 +59,13 @@ import {
   type BoardTicket,
   type BoardTicketStatus,
 } from "./hive-layout.js";
-import { formatBeeStatusText, HexHiveMap, HiveTeamSection, resolveBeeState } from "./hive-map.js";
+import {
+  formatBeeStatusText,
+  HexHiveMap,
+  HiveTeamSection,
+  memberSpeciesAndProvider,
+  resolveBeeState,
+} from "./hive-map.js";
 
 const LIVE_POLL_MS = 1200;
 const IDLE_POLL_MS = 3200;
@@ -61,13 +76,13 @@ function snapshotSignature(snap: SwarmBoardSnapshot | null): string {
   const mSig = snap.members
     .map(
       (m) =>
-        `${m.name}:${m.phase}:${m.wakeMode ?? ""}:${m.killed ? 1 : 0}:${m.turnEnded === false ? "W" : m.turnEnded === true ? "T" : "?"}:${m.activityKind ?? ""}:${m.activity ?? ""}:${m.steps ?? 0}:${m.toolCalls ?? 0}:${m.inputTokens ?? 0}:${m.outputTokens ?? 0}:${m.lastActiveAtMs ?? 0}:${m.lastError ?? ""}`,
+        `${m.name}:${m.kind ?? ""}:${m.providerId ?? ""}:${m.phase}:${m.wakeMode ?? ""}:${m.killed ? 1 : 0}:${m.turnEnded === false ? "W" : m.turnEnded === true ? "T" : "?"}:${m.activityKind ?? ""}:${m.activity ?? ""}:${m.steps ?? 0}:${m.toolCalls ?? 0}:${m.inputTokens ?? 0}:${m.outputTokens ?? 0}:${m.lastActiveAtMs ?? 0}:${m.lastError ?? ""}`,
     )
     .join("|");
   const lastMsg = snap.messages[snap.messages.length - 1];
   const wsSig = (snap.workstreams ?? []).map((w) => `${w.id}:${w.state}`).join(",");
   const planSig = (snap.plan?.threads ?? []).map((t) => `${t.id}:${t.title}:${t.tasks.join(",")}`).join(";");
-  return `${snap.exists ? 1 : 0}|${snap.title ?? ""}|${snap.headline ?? ""}|${snap.totalMessages}|${lastMsg?.seq ?? 0}|${snap.screenshots.length}|${snap.plan?.goalTitle ?? ""}|${snap.plan?.goalLine ?? ""}|${planSig}|${wsSig}|${mSig}`;
+  return `${snap.exists ? 1 : 0}|${snap.rootThreadId ?? ""}|${snap.hasNativeSwarm ? 1 : 0}|${snap.hasSubthreads ? 1 : 0}|${snap.title ?? ""}|${snap.headline ?? ""}|${snap.totalMessages}|${lastMsg?.seq ?? 0}|${snap.screenshots.length}|${snap.plan?.goalTitle ?? ""}|${snap.plan?.goalLine ?? ""}|${planSig}|${wsSig}|${mSig}`;
 }
 
 export function SwarmGlyph({
@@ -131,7 +146,7 @@ function SwarmSwitcherBar({
             role="tab"
             aria-selected={isSelected}
             onClick={() => onSelect(item.threadId)}
-            title={`${shortTitle}${swarmSubtitle} · ${item.active ? `${item.workingCount} working, ${item.waitingCount} waiting` : "finished"} (${item.totalMembers} bees)`}
+            title={`${shortTitle}${swarmSubtitle} · ${item.active ? `${item.workingCount} working, ${item.waitingCount} waiting` : item.hasSubthreads ? "ready" : "finished"} (${item.totalMembers} ${item.hasSubthreads ? "agents" : "bees"})`}
             className={`group inline-flex max-w-[190px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-all ${
               isSelected
                 ? item.active
@@ -323,6 +338,7 @@ function BoardMessageHeader({
   msg,
   selectedAgent,
   onSelectAgent,
+  membersByName,
   compact = false,
   targetAgent = null,
   rightExtra = null,
@@ -330,14 +346,18 @@ function BoardMessageHeader({
   msg: SwarmMessage;
   selectedAgent: string | null;
   onSelectAgent: (agent: string | null) => void;
+  membersByName?: ReadonlyMap<string, SwarmMember>;
   compact?: boolean;
   targetAgent?: string | null;
   rightExtra?: React.ReactNode;
 }) {
   const tag = classifyMessageTag(msg);
   const shortTime = formatShortTime(msg.time);
-  const isCoord = msg.agent === "coordinator";
-  const avatarSrc = beeDataUrl(msg.agent, "landed", 0, isCoord);
+  const authorMember = membersByName?.get(msg.agent);
+  const isCoord = msg.agent === "coordinator" || authorMember?.role === "coordinator";
+  const isBig = isCoord || authorMember?.role === "hub";
+  const species = authorMember?.kind === "bb-thread" ? "bumblebee" : "bee";
+  const avatarSrc = beeDataUrl(msg.agent, "landed", 0, isBig, species);
 
   return (
     <div className={`flex flex-wrap items-center justify-between gap-1.5 ${compact ? "mb-1" : "mb-1.5"}`}>
@@ -345,20 +365,20 @@ function BoardMessageHeader({
         <span
           className={`inline-flex shrink-0 items-center justify-center rounded border border-border/60 ${
             compact
-              ? isCoord
+              ? isBig
                 ? "h-5 w-6"
                 : "h-4 w-5"
-              : isCoord
+              : isBig
                 ? "h-6 w-8"
                 : "h-5 w-6"
           }`}
-          style={beeTileStyle(msg.agent, isCoord)}
+          style={beeTileStyle(msg.agent, isBig, species)}
         >
           <img
             src={avatarSrc}
             alt=""
-            width={compact ? (isCoord ? 22 : 17) : isCoord ? 30 : 22}
-            height={compact ? (isCoord ? 16 : 14) : isCoord ? 22 : 18}
+            width={compact ? (isBig ? 22 : 17) : isBig ? 30 : 22}
+            height={compact ? (isBig ? 16 : 14) : isBig ? 22 : 18}
             style={{ imageRendering: "pixelated" }}
           />
         </span>
@@ -458,6 +478,7 @@ function BoardTicketCard({
           msg={msg}
           selectedAgent={selectedAgent}
           onSelectAgent={onSelectAgent}
+          membersByName={membersByName}
         />
         <div className="prose-sm max-w-none break-words text-xs leading-relaxed text-foreground">
           <Markdown content={msg.text} />
@@ -470,7 +491,10 @@ function BoardTicketCard({
   const targetMember = ticket.targetAgent ? membersByName.get(ticket.targetAgent) : undefined;
   const targetState = targetMember ? resolveBeeState(targetMember) : null;
   const targetHasErr = Boolean(targetMember?.lastError) && !targetMember?.killed;
-  const targetAvatar = ticket.targetAgent ? beeDataUrl(ticket.targetAgent, "landed", 0, false) : null;
+  const targetSpecies = targetMember?.kind === "bb-thread" ? "bumblebee" : "bee";
+  const targetAvatar = ticket.targetAgent
+    ? beeDataUrl(ticket.targetAgent, "landed", 0, false, targetSpecies)
+    : null;
   const isLiveRunning = status === "active" && (targetState === "working" || targetState === "thinking");
   const canToggle = briefOverflows;
   const isClamped = canToggle && !taskExpanded;
@@ -518,6 +542,7 @@ function BoardTicketCard({
           msg={task}
           selectedAgent={selectedAgent}
           onSelectAgent={onSelectAgent}
+          membersByName={membersByName}
           compact
           targetAgent={ticket.targetAgent}
           rightExtra={
@@ -560,6 +585,7 @@ function BoardTicketCard({
                 msg={reply}
                 selectedAgent={selectedAgent}
                 onSelectAgent={onSelectAgent}
+                membersByName={membersByName}
               />
               <div className="prose-sm max-w-none break-words text-xs leading-relaxed text-foreground">
                 <Markdown content={reply.text} />
@@ -630,14 +656,32 @@ function SwarmBoardView({
 }) {
   const navigate = useBbNavigate();
   const rpc = useRpc<typeof swarmRpcContract>();
+  const providersState = experimental_useProviders();
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   const [ticketFilter, setTicketFilter] = useState<"all" | "active" | "done">("all");
+  const [sourceFilter, setSourceFilter] = useState<"all" | "swarm" | "bb-thread">("all");
   const [newestFirst, setNewestFirst] = useState(true);
   const [showArchivedCells, setShowArchivedCells] = useState(false);
   const [activeTab, setActiveTab] = useState("hive");
 
-  const [data, setData] = useState<SwarmBoardSnapshot | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const providersById = useMemo(() => {
+    const map = new Map<string, HarnessProviderMeta>();
+    for (const p of providersState?.providers ?? []) {
+      map.set(p.id, {
+        id: p.id,
+        displayName: p.displayName,
+        logoUrl: p.logoUrl ?? null,
+        icon: p.icon ?? null,
+        strings: p.strings ?? null,
+      });
+    }
+    return map;
+  }, [providersState?.providers]);
+
+  const [data, setData] = useState<SwarmBoardSnapshot | null>(
+    () => getCachedSwarmSnapshot(targetThreadId) ?? null,
+  );
+  const [isLoading, setIsLoading] = useState(() => !getCachedSwarmSnapshot(targetThreadId));
   const [isFetching, setIsFetching] = useState(false);
   const [error, setError] = useState<Error | null>(null);
 
@@ -670,7 +714,7 @@ function SwarmBoardView({
         const nextSig = `${snapshotSignature(snap)}|t:${timeBucket}`;
         isLiveRef.current =
           hasLiveMember &&
-          (snap.members.some((m) => !m.killed && !isObserver(m)) ||
+          (snap.members.some((m) => !m.killed && m.kind !== "bb-thread" && !isObserver(m)) ||
             snap.members.some((m) => {
               if (m.killed) return false;
               const st = resolveBeeState(m);
@@ -700,17 +744,20 @@ function SwarmBoardView({
   useEffect(() => {
     setSelectedAgent(null);
     setTicketFilter("all");
+    setSourceFilter("all");
     setShowArchivedCells(false);
     inFlightTidRef.current = null;
     sigRef.current = "null";
-    setData(null);
-    setIsLoading(true);
+    const cached = getCachedSwarmSnapshot(targetThreadId) ?? null;
+    setData(cached);
+    setIsLoading(!cached);
     setError(null);
   }, [targetThreadId]);
 
   // Real-time non-overlapping live poll loop (1.2s active / 3.2s idle).
-  // Runs while mounted and tab/window isn't hidden, regardless of pane focus!
+  // Strictly stops whenever the panel is hidden or Swarm Hive is turned off.
   useEffect(() => {
+    if (!isVisible || isSwarmDisabled()) return;
     let disposed = false;
     let timerId: number | null = null;
 
@@ -718,7 +765,7 @@ function SwarmBoardView({
       if (disposed) return;
       const delay = isLiveRef.current ? LIVE_POLL_MS : IDLE_POLL_MS;
       timerId = window.setTimeout(async () => {
-        if (disposed) return;
+        if (disposed || isSwarmDisabled()) return;
         if (typeof document === "undefined" || !document.hidden) {
           await fetchBoard();
         }
@@ -729,7 +776,7 @@ function SwarmBoardView({
     void fetchBoard().then(() => scheduleNext());
 
     const onResume = () => {
-      if (disposed) return;
+      if (disposed || isSwarmDisabled()) return;
       if (typeof document === "undefined" || !document.hidden) {
         void fetchBoard();
       }
@@ -797,26 +844,48 @@ function SwarmBoardView({
     return newestFirst ? [...byStatus].reverse() : byStatus;
   }, [agentFilteredTickets, ticketFilter, newestFirst]);
 
+  const hasBothSources = Boolean(data?.hasNativeSwarm && data?.hasSubthreads);
+  const filteredHiveData = useMemo(() => {
+    if (!data?.exists || !hasBothSources || sourceFilter === "all") return data;
+    if (sourceFilter === "swarm") {
+      return {
+        ...data,
+        members: data.members.filter((m) => m.kind !== "bb-thread"),
+      };
+    }
+    return {
+      ...data,
+      plan: null,
+      members: data.members
+        .filter((m) => m.kind === "bb-thread")
+        .map((m): SwarmMember => (m.role === "hub" ? { ...m, role: "coordinator" } : m)),
+    };
+  }, [data, hasBothSources, sourceFilter]);
+
   const archivedCount = useMemo(
-    () => (data?.exists ? countArchivedUnplannedWorkers(data) : 0),
-    [data],
+    () => (filteredHiveData?.exists ? countArchivedUnplannedWorkers(filteredHiveData) : 0),
+    [filteredHiveData],
   );
   const hiveCells = useMemo(
-    () => (data?.exists ? buildHiveCells(data, { hideArchivedUnplanned: !showArchivedCells }) : []),
-    [data, showArchivedCells],
+    () =>
+      filteredHiveData?.exists
+        ? buildHiveCells(filteredHiveData, { hideArchivedUnplanned: !showArchivedCells })
+        : [],
+    [filteredHiveData, showArchivedCells],
   );
   const memberDigests = useMemo(
     () => (data?.exists ? buildMemberDigests(data) : new Map()),
     [data],
   );
 
-  const showOpenThread = hostThreadId === null || targetThreadId !== hostThreadId;
+  const jumpThreadId = data?.rootThreadId ?? targetThreadId;
+  const showOpenThread = hostThreadId === null || jumpThreadId !== hostThreadId;
 
   if (isLoading && !data) {
     return (
       <div
         data-bb-plugin="swarm-board"
-        className="flex h-full flex-col bg-background text-foreground"
+        className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-background text-foreground"
       >
         <SwarmSwitcherBar
           swarms={knownSwarms}
@@ -835,7 +904,7 @@ function SwarmBoardView({
     return (
       <div
         data-bb-plugin="swarm-board"
-        className="flex h-full flex-col bg-background text-foreground"
+        className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-background text-foreground"
       >
         <SwarmSwitcherBar
           swarms={knownSwarms}
@@ -861,7 +930,7 @@ function SwarmBoardView({
     return (
       <div
         data-bb-plugin="swarm-board"
-        className="flex h-full flex-col bg-background text-foreground"
+        className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-background text-foreground"
       >
         <SwarmSwitcherBar
           swarms={knownSwarms}
@@ -873,8 +942,8 @@ function SwarmBoardView({
           <SwarmGlyph className="h-5 w-5 opacity-60" />
           <EmptyState message="No active swarm on this thread" className="justify-center" />
           <p className="max-w-xs">
-            Start a swarm with <code className="rounded bg-muted px-1 py-0.5 text-[11px]">/swarm</code> in an
-            Antigravity thread to inspect its golden hive, roster, and live message board here.
+            Start a swarm with <code className="rounded bg-muted px-1 py-0.5 text-[11px]">/swarm</code> in
+            Antigravity or spawn BB subthreads to inspect the golden hive, bumblebees, and live message board here.
           </p>
         </div>
       </div>
@@ -963,7 +1032,7 @@ function SwarmBoardView({
                         variant="outline"
                         size="sm"
                         onClick={(e) =>
-                          navigate.toThread(targetThreadId, { split: !e.ctrlKey && !e.metaKey })
+                          navigate.toThread(jumpThreadId, { split: !e.ctrlKey && !e.metaKey })
                         }
                         className="h-7 gap-1 border-amber-500/35 bg-amber-500/10 px-2 py-0 text-[11px] font-medium text-amber-300 shadow-none hover:bg-amber-500/20 hover:text-amber-200"
                       >
@@ -1074,9 +1143,14 @@ function SwarmBoardView({
                 )}
 
                 <HexHiveMap
-                  data={data}
+                  data={filteredHiveData ?? data}
                   selectedAgent={selectedAgent}
                   onSelectAgent={setSelectedAgent}
+                  providersById={providersById}
+                  onOpenSubthread={(id) => navigate.toThread(id, { split: true })}
+                  sourceFilter={sourceFilter}
+                  onSourceFilterChange={setSourceFilter}
+                  showSourceFilter={hasBothSources}
                   showArchivedCells={showArchivedCells}
                   archivedCount={archivedCount}
                   onToggleArchivedCells={() => setShowArchivedCells((v) => !v)}
@@ -1086,40 +1160,58 @@ function SwarmBoardView({
                   const chosen = data.members.find((m) => m.name === selectedAgent);
                   if (!chosen) return null;
                   const isCoord = chosen.role === "coordinator" || chosen.name === "coordinator";
+                  const isBig = isCoord || chosen.role === "hub";
                   const beeState = resolveBeeState(chosen);
                   const isBusyBee =
                     beeState !== "waiting" && beeState !== "stopped" && beeState !== "landed";
                   const hasErr = Boolean(chosen.lastError) && !chosen.killed;
                   const digest = memberDigests.get(chosen.name);
                   const model = shortModelName(chosen.model);
+                  const { species, harnessProvider } = memberSpeciesAndProvider(chosen, providersById);
+                  const ProviderIcon = experimental_ProviderIcon;
                   return (
                     <Card className="swarm-hive-root rounded-xl border-amber-400/50 bg-card/95 p-3 text-xs shadow-none">
                       <div className="flex flex-wrap items-start justify-between gap-2.5">
                         <div className="flex min-w-0 flex-1 items-center gap-3">
                           <span
                             className={`flex shrink-0 items-center justify-center rounded-lg border border-amber-400/35 ${
-                              isCoord ? "h-14 w-[74px]" : "h-12 w-14"
+                              isBig ? "h-14 w-[74px]" : "h-12 w-14"
                             }`}
-                            style={beeTileStyle(chosen.name, isCoord)}
+                            style={beeTileStyle(chosen.name, isBig, species)}
                           >
                             <PixelBee
                               name={chosen.name}
                               state={beeState}
-                              size={isCoord ? "queen-sm" : "md"}
-                              isCoordinator={isCoord}
+                              size={isBig ? "queen-sm" : "md"}
+                              isCoordinator={isBig}
+                              species={species}
+                              harnessProvider={harnessProvider}
                               hasError={hasErr}
                               showSleepZ
                             />
                           </span>
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-semibold text-foreground">@{chosen.name}</span>
+                              <span className="font-semibold text-foreground">
+                                {species === "bumblebee" ? chosen.name : `@${chosen.name}`}
+                              </span>
                               <Badge
                                 variant="outline"
                                 className="border-amber-500/35 bg-amber-500/12 px-1.5 py-0 text-[10px] font-medium text-amber-300"
                               >
                                 {formatBeeStatusText(chosen)}
                               </Badge>
+                              {harnessProvider && (
+                                <span className="inline-flex items-center gap-1 rounded border border-border/70 bg-background/60 px-1.5 py-0 text-[10px] text-foreground/90">
+                                  <ProviderIcon
+                                    providerKind="agent"
+                                    provider={harnessProvider}
+                                    className="h-3 w-3 shrink-0"
+                                    aria-hidden={true}
+                                  />
+                                  <span>{harnessProvider.displayName}</span>
+                                </span>
+                              )}
                               {model && (
                                 <span className="text-[10px] text-muted-foreground">{model}</span>
                               )}
@@ -1146,6 +1238,22 @@ function SwarmBoardView({
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
+                          {chosen.bbThreadId && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={(e) =>
+                                navigate.toThread(chosen.bbThreadId!, {
+                                  split: !e.ctrlKey && !e.metaKey,
+                                })
+                              }
+                              className="h-auto gap-1 border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-200 hover:bg-amber-500/20"
+                            >
+                              <span>Open thread</span>
+                              <span aria-hidden="true">↗</span>
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             variant="outline"
@@ -1175,11 +1283,15 @@ function SwarmBoardView({
                   );
                 })()}
 
-                <HiveTeamSection
-                  data={data}
-                  selectedAgent={selectedAgent}
-                  onSelectAgent={setSelectedAgent}
-                />
+                <div style={{ contentVisibility: "auto", containIntrinsicSize: "auto 280px" }}>
+                  <HiveTeamSection
+                    data={filteredHiveData ?? data}
+                    selectedAgent={selectedAgent}
+                    onSelectAgent={setSelectedAgent}
+                    providersById={providersById}
+                    onOpenSubthread={(id) => navigate.toThread(id, { split: true })}
+                  />
+                </div>
               </div>
             </ScrollArea>
           </TabsContent>
@@ -1279,12 +1391,12 @@ function SwarmBoardView({
                                 >
                                   {memberStatusLabel(member)}
                                 </Badge>
-                                {member.role === "coordinator" && (
+                                {(member.role === "coordinator" || member.role === "hub") && (
                                   <Badge
                                     variant="secondary"
                                     className="px-1 py-0 text-[10px] font-normal text-muted-foreground"
                                   >
-                                    coord
+                                    {member.role === "hub" ? "hub" : "coord"}
                                   </Badge>
                                 )}
                                 {member.workspaceMode && member.workspaceMode !== "inherit" && (
@@ -1433,10 +1545,17 @@ function SwarmBoardView({
 export function SwarmBoardTab({ threadId }: ExperimentalThreadTabProps) {
   const isVisible = experimental_useTabVisible();
   useSwarmStoreTick();
+  const disabled = isSwarmDisabled();
 
   useEffect(() => {
     notifyHostThreadChanged(threadId);
   }, [threadId]);
+
+  // Completely unmount all Hive DOM, SVG/Canvas animations, ResizeObservers, and RPC polling
+  // whenever the user disables Swarm Hive or the right panel is hidden/collapsed.
+  if (disabled || !isVisible) {
+    return null;
+  }
 
   const knownSwarms = getAllKnownSwarms();
   const targetThreadId = resolveDisplayedSwarmThreadId(threadId);

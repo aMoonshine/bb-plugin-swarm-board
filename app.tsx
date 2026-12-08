@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import {
   definePluginApp,
   experimental_useAppPanel,
+  experimental_usePanelTabs,
   experimental_useRpcQuery,
   useComposer,
   useRealtime,
   useRpc,
   useSettings,
   type ExperimentalPanelController,
+  type ExperimentalPanelTabs,
   type ExperimentalThreadContextSegmentInput,
   type ExperimentalThreadContextSegmentProps,
   type ExperimentalThreadTabProps,
@@ -24,17 +26,40 @@ import { SwarmGlobalMonitor } from "./swarm-monitor.js";
 import {
   focusOwnThreadSwarm,
   getAllKnownSwarms,
+  getLastVisitedHostThreadId,
   getSwarmSummary,
   hasAnyKnownSwarm,
+  isAnySwarmTabShowing,
+  isSwarmDisabled,
+  isSwarmDocked,
   recordSwarmSnapshot,
+  setSwarmDisabled,
+  setSwarmDocked,
+  setSwarmTabShowing,
+  unifyOtherThreadsPanelWidthOverrides,
   upsertSwarmSummaries,
+  useSwarmDisabled,
   useSwarmStoreTick,
 } from "./swarm-store.js";
 import { SwarmBoardTab, SwarmGlyph } from "./ui-swarm-board.js";
 
 const RECENT_SWARM_AUTO_OPEN_WINDOW_MS = 2 * 60 * 1000;
+const DOCKED_THREAD_SETTLE_MS = 450;
 const SLASH_BOARD_RE = /^\/swarm(?:\s+board|-board)$/i;
 const HIVE_ICON = "swarm-board/hive";
+const SWARM_FIXED_TAB = {
+  tab: { id: "swarm", context: { kind: "thread" as const }, availability: "fixed" as const },
+};
+
+function isSwarmTabSelected(tabs: ExperimentalPanelTabs): boolean {
+  if (!tabs.open || !tabs.selectedKey) return false;
+  return tabs.tabs.some(
+    (t) =>
+      t.key === tabs.selectedKey &&
+      t.detail.kind === "plugin" &&
+      t.detail.tab.id === "swarm",
+  );
+}
 
 const autoOpenedSwarms = new Set<string>();
 const manuallyOpenedThreads = new Set<string>();
@@ -58,14 +83,13 @@ function useUiTick(): number {
 }
 
 function requestOpenSwarm(threadId: string, panel?: ExperimentalPanelController): void {
+  setSwarmDisabled(false);
   focusOwnThreadSwarm(threadId);
   manuallyOpenedThreads.add(threadId);
   pendingOpenThreads.add(threadId);
   if (panel) {
     try {
-      const opened = panel.openTab({
-        tab: { id: "swarm", context: { kind: "thread" }, availability: "fixed" },
-      });
+      const opened = panel.openTab(SWARM_FIXED_TAB);
       if (opened) pendingOpenThreads.delete(threadId);
     } catch {
       // Tab opens on next render after useVisible flips true.
@@ -76,12 +100,21 @@ function requestOpenSwarm(threadId: string, panel?: ExperimentalPanelController)
 
 function requestToggleSwarm(threadId: string, panel: ExperimentalPanelController): void {
   focusOwnThreadSwarm(threadId);
+  try {
+    if (!isSwarmDisabled() && isSwarmTabSelected(panel.getTabs())) {
+      setSwarmDocked(false);
+      panel.close();
+      notifyUi();
+      return;
+    }
+  } catch {
+    // Fall through to standard toggle.
+  }
+  setSwarmDisabled(false);
   manuallyOpenedThreads.add(threadId);
   notifyUi();
   try {
-    const ok = panel.toggleTab({
-      tab: { id: "swarm", context: { kind: "thread" }, availability: "fixed" },
-    });
+    const ok = panel.toggleTab(SWARM_FIXED_TAB);
     if (!ok) {
       pendingOpenThreads.add(threadId);
       notifyUi();
@@ -99,45 +132,89 @@ function isRecentSwarm(createdAt: string | null): boolean {
   return Date.now() - parsed <= RECENT_SWARM_AUTO_OPEN_WINDOW_MS;
 }
 
-function toggleSwarmSidePanelOnly(panel: ExperimentalPanelController, preferredThreadId?: string | null): void {
-  const targetId = preferredThreadId ?? getAllKnownSwarms()[0]?.threadId ?? null;
+function toggleSwarmDockedMode(panel: ExperimentalPanelController, preferredThreadId?: string | null): void {
+  let currentlyShowing = false;
+  try {
+    currentlyShowing = isSwarmTabSelected(panel.getTabs());
+  } catch {
+    currentlyShowing = false;
+  }
+
+  const currentlyActive =
+    !isSwarmDisabled() && (isSwarmDocked() || currentlyShowing || isAnySwarmTabShowing());
+
+  if (currentlyActive) {
+    // Fully turn OFF Swarm Hive: unmount tab, halt all rendering/polling, dim footer icon.
+    setSwarmDisabled(true);
+    manuallyOpenedThreads.clear();
+    pendingOpenThreads.clear();
+    if (currentlyShowing) {
+      try {
+        panel.close();
+      } catch {
+        // Ignore surfaces without a right side panel.
+      }
+    }
+    notifyUi();
+    return;
+  }
+
+  const activeTid = preferredThreadId ?? getLastVisitedHostThreadId();
+  const targetId = activeTid ?? getAllKnownSwarms()[0]?.threadId ?? null;
+  setSwarmDisabled(false);
   if (targetId) {
     manuallyOpenedThreads.add(targetId);
+    pendingOpenThreads.add(targetId);
   }
+  unifyOtherThreadsPanelWidthOverrides(activeTid, { promoteActiveOverrideToGlobal: true });
+  setSwarmDocked(true);
   notifyUi();
   try {
-    const ok = panel.toggleTab({
-      tab: { id: "swarm", context: { kind: "thread" }, availability: "fixed" },
-    });
-    if (!ok && targetId) {
-      pendingOpenThreads.add(targetId);
-      notifyUi();
+    const opened = panel.openTab(SWARM_FIXED_TAB);
+    if (opened && targetId) {
+      pendingOpenThreads.delete(targetId);
     }
   } catch {
-    // Ignore when focused surface has no right side panel.
+    // Ignore when focused surface has no right side panel; docked mode will open on the next thread view.
   }
 }
 
 function useSwarmTabVisible({ threadId }: ExperimentalThreadTabProps): boolean {
   const uiTick = useUiTick();
   useSwarmStoreTick();
+  const disabled = isSwarmDisabled();
   const { values } = useSettings();
   const panel = experimental_useAppPanel();
+  const panelTabs = experimental_usePanelTabs();
   const query = experimental_useRpcQuery({
     contract: swarmRpcContract,
     method: "getSwarmBoard",
     input: { threadId },
+    enabled: !disabled,
   });
 
-  const data = query.data;
+  const data = disabled ? undefined : query.data;
   const hasData = data !== undefined;
   const exists = Boolean(data?.exists);
   const swarmId = data?.swarmId ?? data?.providerThreadId ?? null;
   const createdAt = data?.createdAt ?? null;
   const autoOpenEnabled = values?.autoOpenSwarmBoard !== false;
   const manuallyOpened = manuallyOpenedThreads.has(threadId);
+  const docked = isSwarmDocked();
+  const swarmSelected = !disabled && isSwarmTabSelected(panelTabs);
 
   const prevStateRef = useRef<{ threadId: string; exists: boolean } | null>(null);
+  const dockSyncRef = useRef<{
+    threadId: string;
+    docked: boolean;
+    enteredAtMs: number;
+    prevOpen: boolean;
+  }>({
+    threadId,
+    docked,
+    enteredAtMs: Date.now(),
+    prevOpen: panelTabs.open,
+  });
 
   useEffect(() => {
     if (!data) return;
@@ -145,11 +222,96 @@ function useSwarmTabVisible({ threadId }: ExperimentalThreadTabProps): boolean {
   }, [data, threadId]);
 
   useEffect(() => {
+    setSwarmTabShowing(threadId, swarmSelected);
+    return () => {
+      setSwarmTabShowing(threadId, false);
+    };
+  }, [swarmSelected, threadId]);
+
+  // Keep Swarm Hive active across thread switches when docked via the sidebar footer button.
+  // Runs in useEffect + rAF (AFTER BB's parent SplitWorkspaceSecondaryPanelHost layout effect)
+  // so it never collides with BB's own visibility preservation toggle or bounces the side panel.
+  useEffect(() => {
+    const now = Date.now();
+    const prev = dockSyncRef.current;
+    const threadChanged = prev.threadId !== threadId;
+    const justDocked = !prev.docked && docked;
+
+    if (threadChanged || justDocked) {
+      prev.threadId = threadId;
+      prev.docked = docked;
+      prev.enteredAtMs = now;
+      prev.prevOpen = panelTabs.open;
+    }
+
+    if (!docked) {
+      prev.docked = false;
+      prev.prevOpen = panelTabs.open;
+      return;
+    }
+
+    const inSettleWindow = now - prev.enteredAtMs <= DOCKED_THREAD_SETTLE_MS;
+    if (inSettleWindow) {
+      prev.prevOpen = panelTabs.open;
+      if (!swarmSelected) {
+        let cancelled = false;
+        let rafId: number | null = null;
+        let rafId2: number | null = null;
+        if (typeof window !== "undefined") {
+          rafId = window.requestAnimationFrame(() => {
+            if (cancelled || !isSwarmDocked()) return;
+            try {
+              if (!isSwarmTabSelected(panel.getTabs())) {
+                const opened = panel.openTab(SWARM_FIXED_TAB);
+                if (!opened) {
+                  rafId2 = window.requestAnimationFrame(() => {
+                    if (cancelled || !isSwarmDocked()) return;
+                    try {
+                      if (!isSwarmTabSelected(panel.getTabs())) {
+                        panel.openTab(SWARM_FIXED_TAB);
+                      }
+                    } catch {
+                      // Ignore surfaces without a side panel.
+                    }
+                  });
+                }
+              }
+            } catch {
+              // Ignore surfaces without a side panel.
+            }
+          });
+        } else {
+          try {
+            panel.openTab(SWARM_FIXED_TAB);
+          } catch {
+            // Ignore surfaces without a side panel.
+          }
+        }
+        return () => {
+          cancelled = true;
+          if (rafId !== null && typeof window !== "undefined") {
+            window.cancelAnimationFrame(rafId);
+          }
+          if (rafId2 !== null && typeof window !== "undefined") {
+            window.cancelAnimationFrame(rafId2);
+          }
+        };
+      }
+      return;
+    }
+
+    // After settle window on the same thread: closing the side panel explicitly turns docked mode off.
+    if (prev.prevOpen && !panelTabs.open) {
+      setSwarmDocked(false);
+    }
+    prev.prevOpen = panelTabs.open;
+  }, [docked, panel, panelTabs.open, panelTabs.selectedKey, swarmSelected, threadId]);
+
+  useEffect(() => {
+    if (disabled) return;
     if (pendingOpenThreads.has(threadId)) {
       try {
-        const opened = panel.openTab({
-          tab: { id: "swarm", context: { kind: "thread" }, availability: "fixed" },
-        });
+        const opened = panel.openTab(SWARM_FIXED_TAB);
         if (opened) pendingOpenThreads.delete(threadId);
       } catch {
         // Ignore surfaces without a side panel.
@@ -167,40 +329,43 @@ function useSwarmTabVisible({ threadId }: ExperimentalThreadTabProps): boolean {
     if (!transitionedToLive && !isRecentSwarm(createdAt)) return;
 
     try {
-      const opened = panel.openTab({
-        tab: { id: "swarm", context: { kind: "thread" }, availability: "fixed" },
-      });
+      const opened = panel.openTab(SWARM_FIXED_TAB);
       if (opened) autoOpenedSwarms.add(key);
     } catch {
       // Ignore surfaces without a side panel.
     }
-  }, [autoOpenEnabled, createdAt, exists, hasData, manuallyOpened, panel, swarmId, threadId, uiTick]);
+  }, [autoOpenEnabled, createdAt, disabled, exists, hasData, manuallyOpened, panel, swarmId, threadId, uiTick]);
 
-  // Keep the fixed Swarm tab present across ALL threads whenever any swarm exists,
+  if (disabled) return false;
+  // Keep the fixed Swarm tab present across ALL threads whenever docked or any swarm exists,
   // so switching between swarm and non-swarm threads never makes the right panel jump!
-  return exists || hasAnyKnownSwarm() || manuallyOpened;
+  return exists || hasAnyKnownSwarm() || manuallyOpened || docked;
 }
 
 function useSwarmContextSegmentVisible({ threadId }: ExperimentalThreadContextSegmentInput): boolean {
+  const disabled = useSwarmDisabled();
   const query = experimental_useRpcQuery({
     contract: swarmRpcContract,
     method: "getSwarmBoard",
     input: { threadId },
+    enabled: !disabled,
   });
-  return Boolean(query.data?.exists);
+  return !disabled && Boolean(query.data?.exists);
 }
 
 function SwarmContextSummary({ threadId }: ExperimentalThreadContextSegmentProps) {
   useSwarmStoreTick();
+  const disabled = isSwarmDisabled();
   const panel = experimental_useAppPanel();
   const query = experimental_useRpcQuery({
     contract: swarmRpcContract,
     method: "getSwarmBoard",
     input: { threadId },
+    enabled: !disabled,
   });
 
   const data = query.data;
-  if (!data?.exists) return null;
+  if (disabled || !data?.exists) return null;
 
   const summary = getSwarmSummary(threadId);
   const isActive = summary ? summary.active : data.members.some((m) => !m.killed);
@@ -324,10 +489,12 @@ function SwarmComposerWatcher() {
 
 function useHeaderSwarmSummaries(threadIds: readonly string[]): Map<string, SwarmThreadSummary> {
   useSwarmStoreTick();
+  const disabled = isSwarmDisabled();
   const rpc = useRpc<typeof swarmRpcContract>();
   const probedRef = useRef(new Set<string>());
 
   useEffect(() => {
+    if (disabled) return;
     const missing = threadIds.filter((id) => !getSwarmSummary(id) && !probedRef.current.has(id));
     if (missing.length === 0) return;
     for (const id of missing) probedRef.current.add(id);
@@ -341,9 +508,10 @@ function useHeaderSwarmSummaries(threadIds: readonly string[]): Map<string, Swar
       .catch(() => {
         for (const id of missing) probedRef.current.delete(id);
       });
-  }, [rpc, threadIds]);
+  }, [disabled, rpc, threadIds]);
 
   const map = new Map<string, SwarmThreadSummary>();
+  if (disabled) return map;
   for (const id of threadIds) {
     const summary = getSwarmSummary(id);
     if (summary) map.set(id, summary);
@@ -351,7 +519,29 @@ function useHeaderSwarmSummaries(threadIds: readonly string[]): Map<string, Swar
   return map;
 }
 
+function HiveOutlineIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M20.4 12 16.2 19.27H7.8L3.6 12 7.8 4.73h8.4L20.4 12Z" />
+    </svg>
+  );
+}
+
 export default definePluginApp((app) => {
+  app.experimental_icons.register({
+    name: HIVE_ICON,
+    component: HiveOutlineIcon,
+  });
+
   app.slots.experimental_appOverlay({
     id: "swarm-monitor",
     component: SwarmGlobalMonitor,
@@ -360,11 +550,11 @@ export default definePluginApp((app) => {
   // Open Swarm ONLY in the right side panel — never as a full-screen nav page replacing an active thread.
   app.experimental_sidebarFooter.register({
     id: "swarm-hive",
-    label: "Swarm Hive (side panel)",
+    label: "Swarm Hive",
     icon: HIVE_ICON,
     kind: "action",
     onActivate: ({ panel }) => {
-      toggleSwarmSidePanelOnly(panel);
+      toggleSwarmDockedMode(panel);
     },
   });
 

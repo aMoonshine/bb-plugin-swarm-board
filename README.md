@@ -4,11 +4,13 @@ Live visual `/swarm` dashboard for Antigravity threads in [BB](https://getbb.app
 
 ## Features
 
-- **Golden Honeycomb Hive:** Renders the Queen Coordinator at the center surrounded by color-coded workstream chambers (`Build`, `Verify`, `Research`, `Design`, `Watch`), relative 8-stage concave honey fill with brimming drips, animated 2x pixel-art bees (`working`, `thinking`, `waiting`, `done`, `error`), zoom/pan controls, and an `Archive (+N)` toggle to keep multi-sprint hives focused on active work.
-- **Live communication links:** Animates directional beams (`brief`, `task`, `handoff`, `done`) between actively communicating bees and shows historical traces on hover or selection.
+- **Golden Honeycomb Hive & BB Subthreads:** Renders Antigravity `/swarm` workers as 2x pixel-art bees under the crowned Queen Coordinator and BB subthreads as chunky crownless bumblebees with floating harness provider logos (`Codex`, `Claude`, `Antigravity`, etc.). Hybrid threads show both orchestrators simultaneously with `All` / `Swarm` / `Threads` filtering, 8-stage concave honey fill with brimming drips, zoom/pan controls, `Buzzing` / `Calm` animation pause, and an `Archive (+N)` toggle.
+- **Live Appearance & Skin Studio (`hive-skin/v1`):** Built-in skins, color/brightness/animation/particle controls, and JSON skin import/export.
+- **Sidebar Footer Toggle & Persistent Width:** One-click `Swarm Hive` toggle in the BB sidebar footer docks the panel across thread switches at your chosen width and completely disables/unmounts all rendering and background polling when turned off.
+- **Live communication links:** Animates directional beams and moving parcels (`brief`, `task`, `handoff`, `done`) between actively communicating agents without overlapping cell titles, and reveals historical traces on hover or selection.
 - **Ticketized real-time Board:** Combines each single-target brief/task with its worker replies into a single card, with smart 5-line brief previews (click to expand when longer), live worker step footers, day dividers, and `All` / `Active` / `Done` filters.
-- **Timeline & multi-swarm switcher:** Shows screenshots referenced on the board in a `Timeline` tab, lists known swarms across threads in a switcher strip, and illuminates the header hex icon while any swarm is active.
-- **Read-only by design:** Reads Antigravity's local `.system_generated/swarm` and `transcript.jsonl` files directly on the thread's host with adaptive live polling (`1.2s` active / `3.2s` idle) and mtime/size caching. Never modifies `/swarm` runtime state.
+- **Timeline & multi-swarm switcher:** Shows screenshots referenced on the board in a `Timeline` tab, lists known swarms and subthread hubs across threads in a switcher strip, and illuminates the header hex icon while any swarm is active.
+- **Read-only & lightweight:** Reads Antigravity's local `.system_generated/swarm` and BB subthread records directly on the host with adaptive polling (`1.2s` active / `3.2s` idle), GPU-isolated static/animated SVG layers, and automatic pause/unmount when hidden or disabled. Never modifies runtime state.
 
 ## Install
 

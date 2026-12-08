@@ -1,8 +1,18 @@
 import { useEffect, useRef } from "react";
+import { experimental_ProviderIcon } from "@get-bb/plugin-sdk/app";
 import type { BeeSpriteSize } from "./hive-layout.js";
 import "./bee-sprites.css";
 
 export type BeeVisualState = "working" | "thinking" | "waiting" | "stopped" | "landed";
+export type BeeSpecies = "bee" | "bumblebee";
+
+export interface HarnessProviderMeta {
+  id: string;
+  displayName: string;
+  logoUrl?: string | null;
+  icon?: { glyph: string } | string | null;
+  strings?: { iconTint?: { light: string; dark: string } | null } | null;
+}
 
 type BeeCanvasPose = "flying" | "perched" | "asleep";
 
@@ -88,11 +98,76 @@ function blendHex(hexA: string, hexB: string, t: number): string {
   );
 }
 
-export function beeAccentColor(name: string, isCoordinator = false): string {
+export function beeAccentColor(name: string, isCoordinator = false, species: BeeSpecies = "bee"): string {
+  if (species === "bumblebee") {
+    const h = 38 + (beeNameHash(name) % 11);
+    return hsl2hex(h, 88, 56);
+  }
   return hsl2hex(beeHue(name, isCoordinator), 82, 60);
 }
 
-export function beeTileStyle(name: string, isCoordinator = false): React.CSSProperties {
+function hexToRgbTuple(hex: string): [number, number, number] {
+  const clean = hex.startsWith("#") ? hex.slice(1) : hex;
+  if (clean.length === 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return [r, g, b];
+    }
+  }
+  return [251, 191, 36];
+}
+
+function rgbaStr(rgb: readonly [number, number, number], alpha: number): string {
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
+}
+
+/**
+ * Pure RGBA/Hex CSS custom properties for per-bee/bumblebee glows, auras, and sparks.
+ * Avoids `color-mix()` inside `filter: drop-shadow(...)` so Chromium never flashes black on hover transitions.
+ */
+export function beeGlowCssVars(
+  name: string,
+  isCoordinator = false,
+  species: BeeSpecies = "bee",
+): Record<string, string> {
+  const accent = beeAccentColor(name, isCoordinator, species);
+  const bright = blendHex(accent, "#FFFFFF", 0.34);
+  const soft = blendHex(accent, "#FFFFFF", 0.56);
+  const rgb = hexToRgbTuple(accent);
+  const brightRgb = hexToRgbTuple(bright);
+  return {
+    "--bee-accent": accent,
+    "--bee-glow-zero": rgbaStr(rgb, 0),
+    "--bee-glow-idle": rgbaStr(rgb, 0.28),
+    "--bee-glow-hover": rgbaStr(rgb, 0.86),
+    "--bee-glow-hover-outer": rgbaStr(rgb, 0.48),
+    "--bee-glow-sel-inner": rgbaStr(brightRgb, 0.94),
+    "--bee-glow-sel-outer": rgbaStr(rgb, 0.72),
+    "--bee-aura-core": rgbaStr(rgb, 0.56),
+    "--bee-aura-mid": rgbaStr(rgb, 0.24),
+    "--bee-think-core": rgbaStr(brightRgb, 0.46),
+    "--bee-think-mid": rgbaStr(rgb, 0.22),
+    "--bee-spark-1": soft,
+    "--bee-spark-2": bright,
+    "--bee-spark-3": accent,
+    "--bee-spark-glow": rgbaStr(rgb, 0.92),
+    "--bee-spark-glow-soft": rgbaStr(brightRgb, 0.52),
+  };
+}
+
+export function beeTileStyle(
+  name: string,
+  isCoordinator = false,
+  species: BeeSpecies = "bee",
+): React.CSSProperties {
+  if (species === "bumblebee") {
+    return {
+      backgroundColor: isCoordinator ? "#241908" : "#1C1610",
+      backgroundImage: `radial-gradient(circle at 32% 28%, rgba(250, 204, 21, 0.24), rgba(18, 13, 8, 0.94)), url("data:image/svg+xml,${GOLD_HEX_BG_SVG}")`,
+    };
+  }
   if (isCoordinator || name === "coordinator") {
     return {
       backgroundColor: "#261A09",
@@ -1256,6 +1331,414 @@ function drawQueenBeeToCanvas(
   }
 }
 
+const BUMBLE_WING_FRONT = {
+  fill: "rgba(246, 250, 255, 0.74)",
+  hi: "rgba(255, 255, 255, 0.9)",
+  rimHi: "#E2E8F0",
+  rimLo: "#94A3B8",
+};
+const BUMBLE_WING_BACK = {
+  fill: "rgba(216, 232, 248, 0.54)",
+  hi: "rgba(242, 248, 255, 0.72)",
+  rimHi: "#CBD5E1",
+  rimLo: "#64748B",
+};
+
+function paintBumbleWing(
+  px: PxFn,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  tilt: number,
+  pal: typeof BUMBLE_WING_FRONT,
+): void {
+  const pts: Array<[number, number]> = [];
+  const set = new Set<string>();
+  const cos = Math.cos(tilt);
+  const sin = Math.sin(tilt);
+  for (let y = Math.floor(cy - ry - 3); y <= Math.ceil(cy + ry + 3); y += 1) {
+    for (let x = Math.floor(cx - rx - 3); x <= Math.ceil(cx + rx + 3); x += 1) {
+      const dx = x - cx;
+      const dy = y - cy;
+      const ux = dx * cos + dy * sin;
+      const uy = -dx * sin + dy * cos;
+      if ((ux * ux) / (rx * rx) + (uy * uy) / (ry * ry) <= 1) {
+        pts.push([x, y]);
+        set.add(`${x},${y}`);
+      }
+    }
+  }
+  for (const [x, y] of pts) {
+    const edge = N4.some(([dx, dy]) => !set.has(`${x + dx},${y + dy}`));
+    if (edge) {
+      const top = !set.has(`${x},${y - 1}`) || !set.has(`${x - 1},${y}`);
+      px(x, y, top ? pal.rimHi : pal.rimLo);
+    } else {
+      px(x, y, !set.has(`${x},${y - 2}`) ? pal.hi : pal.fill);
+    }
+  }
+  px(Math.round(cx - 1), Math.round(cy - ry * 0.45), "#FFFFFF");
+  px(Math.round(cx), Math.round(cy - ry * 0.45), "#FFFFFF");
+}
+
+const BUMBLE_WING_SLEEP_FRONT = {
+  fill: "rgba(210, 224, 240, 0.54)",
+  hi: "rgba(232, 242, 252, 0.72)",
+  rimHi: "#CBD5E1",
+  rimLo: "#64748B",
+};
+const BUMBLE_WING_SLEEP_BACK = {
+  fill: "rgba(182, 200, 220, 0.40)",
+  hi: "rgba(210, 226, 242, 0.56)",
+  rimHi: "#94A3B8",
+  rimLo: "#475569",
+};
+
+function paintBigBumbleWing(
+  px: PxFn,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  tilt: number,
+  pal: typeof BUMBLE_WING_FRONT,
+  veinCol: string,
+): void {
+  const pts: Array<[number, number]> = [];
+  const set = new Set<string>();
+  const cos = Math.cos(tilt);
+  const sin = Math.sin(tilt);
+  const pad = Math.ceil(Math.max(rx, ry)) + 3;
+  for (let y = Math.floor(cy - pad); y <= Math.ceil(cy + pad); y += 1) {
+    for (let x = Math.floor(cx - pad); x <= Math.ceil(cx + pad); x += 1) {
+      const dx = x - cx;
+      const dy = y - cy;
+      const ux = dx * cos + dy * sin;
+      const uy = -dx * sin + dy * cos;
+      if ((ux * ux) / (rx * rx) + (uy * uy) / (ry * ry) <= 1) {
+        pts.push([x, y]);
+        set.add(`${x},${y}`);
+      }
+    }
+  }
+  for (const [x, y] of pts) {
+    const edge = N4.some(([dx, dy]) => !set.has(`${x + dx},${y + dy}`));
+    if (edge) {
+      const top = !set.has(`${x},${y - 1}`) || !set.has(`${x - 1},${y}`);
+      px(x, y, top ? pal.rimHi : pal.rimLo);
+    } else {
+      const dx = x - cx;
+      const dy = y - cy;
+      const ux = dx * cos + dy * sin;
+      const uy = -dx * sin + dy * cos;
+      const alongMajor = rx >= ry ? ux / rx : uy / ry;
+      const acrossMinor = rx >= ry ? uy / ry : ux / rx;
+      const onMainVein = Math.abs(acrossMinor) < 0.14 && alongMajor > -0.62 && alongMajor < 0.62;
+      const onFork =
+        alongMajor > 0.05 &&
+        alongMajor < 0.5 &&
+        Math.abs(acrossMinor - (alongMajor - 0.05) * 0.65) < 0.12;
+      if (onMainVein || onFork) {
+        px(x, y, veinCol);
+      } else {
+        px(x, y, !set.has(`${x},${y - 2}`) ? pal.hi : pal.fill);
+      }
+    }
+  }
+  const gx = Math.round(cx - 1);
+  const gy = Math.round(cy - ry * 0.42);
+  if (set.has(`${gx},${gy}`)) px(gx, gy, "#FFFFFF");
+  if (set.has(`${gx + 1},${gy}`)) px(gx + 1, gy, "#FFFFFF");
+  if (set.has(`${gx},${gy + 1}`)) px(gx, gy + 1, "#FFFFFF");
+}
+
+function drawBumblebeeToCanvas(
+  cv: HTMLCanvasElement,
+  name: string,
+  state: BeeVisualState,
+  frame: 0 | 1,
+  isBig: boolean,
+): void {
+  const W = isBig ? QUEEN_W : BEE_W;
+  const H = isBig ? QUEEN_H : BEE_H;
+  cv.width = W;
+  cv.height = H;
+  const ctx = cv.getContext("2d");
+  if (!ctx) return;
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, W, H);
+
+  const pose = beeCanvasPose(state);
+  const asleep = pose === "asleep";
+  const px: PxFn = (x, y, col) => {
+    const ix = Math.round(x);
+    const iy = Math.round(y);
+    if (ix < 0 || iy < 0 || ix >= W || iy >= H) return;
+    ctx.fillStyle = col;
+    ctx.fillRect(ix, iy, 1, 1);
+  };
+
+  // Authentic natural warm golden-amber fur variation per name hash (strictly hue 39..48 deg, never blue/neon).
+  const goldHue = 39 + (beeNameHash(name) % 10);
+  const gSpec = "#FEF9C3";
+  const gHi = hsl2hex(goldHue + 5, 96, 66);
+  const gMid = hsl2hex(goldHue, 92, 52);
+  const gSh = hsl2hex(goldHue - 7, 84, 36);
+
+  const hx = isBig ? 16.5 : 13.0;
+  const hy = isBig ? 25.8 : 21.8;
+  const hrx = isBig ? 8.4 : 6.2;
+  const hry = isBig ? 8.1 : 6.0;
+  const bx = isBig ? 34.2 : 24.8;
+  const by = isBig ? 26.2 : 22.0;
+  const brx = isBig ? 19.2 : 13.6;
+  const bry = isBig ? 13.4 : 10.2;
+
+  const bigBackPal = asleep ? BUMBLE_WING_SLEEP_BACK : BUMBLE_WING_BACK;
+  const bigFrontPal = asleep ? BUMBLE_WING_SLEEP_FRONT : BUMBLE_WING_FRONT;
+  const bigBackVein = asleep ? "rgba(100, 116, 139, 0.28)" : "rgba(100, 116, 139, 0.38)";
+  const bigFrontVein = asleep ? "rgba(148, 163, 184, 0.36)" : "rgba(148, 163, 184, 0.48)";
+
+  if (isBig) {
+    if (pose === "flying") {
+      paintBigBumbleWing(
+        px,
+        frame ? 37.5 : 35.0,
+        frame ? 11.0 : 8.0,
+        frame ? 6.6 : 5.4,
+        frame ? 4.2 : 6.8,
+        frame ? -0.32 : -0.22,
+        bigBackPal,
+        bigBackVein,
+      );
+    } else {
+      paintBigBumbleWing(px, 36.5, 12.8, 6.5, 3.2, -0.16, bigBackPal, bigBackVein);
+    }
+  } else if (pose === "flying") {
+    paintBumbleWing(
+      px,
+      frame ? 27.6 : 25.8,
+      frame ? 9.6 : 7.2,
+      frame ? 4.6 : 3.8,
+      frame ? 3.0 : 4.8,
+      frame ? -0.32 : -0.22,
+      BUMBLE_WING_BACK,
+    );
+  } else {
+    paintBumbleWing(
+      px,
+      26.8,
+      11.0,
+      4.5,
+      2.2,
+      -0.16,
+      BUMBLE_WING_BACK,
+    );
+  }
+
+  const inside = (x: number, y: number): boolean => {
+    const hIn = Math.pow((x + 0.5 - hx) / hrx, 2) + Math.pow((y + 0.5 - hy) / hry, 2) <= 1;
+    const nx = (x + 0.5 - bx) / brx;
+    const ny = (y + 0.5 - by) / bry;
+    const tuft = 0.055 * Math.sin(x * 1.9 + y * 0.7);
+    return hIn || nx * nx + ny * ny <= 1 + tuft;
+  };
+
+  const L = [-0.421, -0.622, 0.662] as const;
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      if (!inside(x, y)) continue;
+      const nx = (x + 0.5 - bx) / brx;
+      const ny = (y + 0.5 - by) / bry;
+      const nz = Math.sqrt(Math.max(0, 1 - Math.min(1, nx * nx + ny * ny)));
+      const li = nx * L[0] + ny * L[1] + nz * L[2] + ((x * 17 + y * 31) % 7 === 0 ? 0.08 : 0);
+      const u = x + 0.5 + (isBig ? 2.6 : 1.9) * ny * ny;
+
+      let band: "black" | "gold" | "white";
+      if (isBig) {
+        band =
+          x < 22 ? "black" : u < 32.8 ? "gold" : u < 41.8 ? "black" : u < 47.4 ? "gold" : "white";
+      } else {
+        band =
+          x < 17 ? "black" : u < 24.4 ? "gold" : u < 31.0 ? "black" : u < 34.8 ? "gold" : "white";
+      }
+
+      const col =
+        band === "gold"
+          ? li > 0.88
+            ? gSpec
+            : li > 0.62
+              ? gHi
+              : li > 0.28
+                ? gMid
+                : gSh
+          : band === "white"
+            ? li > 0.72
+              ? "#FFFFFF"
+              : li > 0.35
+                ? "#FEF3C7"
+                : "#D6C5A3"
+            : li > 0.75
+              ? "#4C4454"
+              : li > 0.42
+                ? "#2B2533"
+                : li > 0.14
+                  ? "#1A1621"
+                  : "#0F0C14";
+      px(x, y, col);
+    }
+  }
+
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      if (inside(x, y)) continue;
+      if (N4.some(([dx, dy]) => inside(x + dx, y + dy))) px(x, y, "#0C0910");
+    }
+  }
+
+  // Cute fuzzy legs
+  if (isBig) {
+    for (const [lx, ly] of [
+      [24, 38],
+      [33, 39],
+      [42, 38],
+    ] as ReadonlyArray<[number, number]>) {
+      px(lx, ly, "#0C0910");
+      px(lx + 1, ly, "#2B2533");
+      px(lx, ly + 1, "#0C0910");
+      px(lx + 1, ly + 1, "#2B2533");
+      px(lx, ly + 2, "#0C0910");
+    }
+  } else {
+    const legY = 31;
+    for (const lx of [18, 25, 31]) {
+      px(lx, legY, "#0C0910");
+      px(lx + 1, legY, "#2B2533");
+      px(lx, legY + 1, "#0C0910");
+    }
+  }
+
+  // Big glossy eye + soft rosy cheek blush (friendly ordinary bumblebee face, no royal brow)
+  if (isBig) {
+    const ex = 11;
+    const ey = 22;
+    if (asleep) {
+      px(ex, ey + 2, "#FDE68A");
+      px(ex + 1, ey + 3, "#FDE68A");
+      px(ex + 2, ey + 3, "#FDE68A");
+      px(ex + 3, ey + 3, "#FDE68A");
+      px(ex + 4, ey + 2, "#FDE68A");
+    } else {
+      for (let dy = 0; dy <= 4; dy += 1) {
+        for (let dx = 0; dx <= 4; dx += 1) {
+          if ((dx === 0 || dx === 4) && (dy === 0 || dy === 4)) continue;
+          px(ex + dx, ey + dy, "#050408");
+        }
+      }
+      px(ex + 1, ey + 1, "#FFFFFF");
+      px(ex + 2, ey + 1, "#FFFFFF");
+      px(ex + 1, ey + 2, "#FFFFFF");
+      px(ex + 2, ey + 2, "#E2E8F0");
+      px(ex + 3, ey + 3, "#FDE68A");
+    }
+    px(ex - 1, ey + 6, "rgba(255, 134, 160, 0.52)");
+    px(ex, ey + 6, "rgba(255, 134, 160, 0.80)");
+    px(ex + 1, ey + 6, "rgba(255, 134, 160, 0.72)");
+    px(ex, ey + 7, "rgba(255, 134, 160, 0.45)");
+  } else {
+    const ex = 9;
+    const ey = 19;
+    if (asleep) {
+      px(ex, ey + 2, "#FDE68A");
+      px(ex + 1, ey + 3, "#FDE68A");
+      px(ex + 2, ey + 3, "#FDE68A");
+      px(ex + 3, ey + 2, "#FDE68A");
+    } else {
+      for (let dy = 0; dy <= 3; dy += 1) {
+        for (let dx = 0; dx <= 3; dx += 1) px(ex + dx, ey + dy, "#050408");
+      }
+      px(ex + 1, ey + 1, "#FFFFFF");
+      px(ex + 2, ey + 1, "#FFFFFF");
+      px(ex + 1, ey + 2, "#FFFFFF");
+      px(ex + 3, ey + 3, "#FDE68A");
+    }
+    px(ex - 1, ey + 5, "rgba(255, 134, 160, 0.68)");
+    px(ex, ey + 5, "rgba(255, 134, 160, 0.78)");
+  }
+
+  // Cute plush antennae atop the head (unobstructed — bumblebees never wear a crown)
+  if (isBig) {
+    // Left plush antenna
+    px(12, 17, "#0C0910");
+    px(11, 16, "#0C0910");
+    px(10, 15, "#0C0910");
+    px(9, 14, "#0C0910");
+    px(8, 13, "#2B2533");
+    px(7, 13, "#0C0910");
+    px(7, 14, "#0C0910");
+    // Right plush antenna
+    px(18, 17, "#0C0910");
+    px(17, 16, "#0C0910");
+    px(16, 15, "#0C0910");
+    px(15, 14, "#0C0910");
+    px(14, 13, "#0C0910");
+    px(13, 12, "#2B2533");
+    px(12, 12, "#0C0910");
+    px(12, 13, "#0C0910");
+  } else {
+    const ax = 10;
+    const ay = 15;
+    px(ax, ay, "#0C0910");
+    px(ax - 1, ay - 1, "#0C0910");
+    px(ax - 2, ay - 2, "#2B2533");
+    px(ax - 3, ay - 2, "#0C0910");
+    px(ax + 4, ay - 1, "#0C0910");
+    px(ax + 3, ay - 2, "#0C0910");
+    px(ax + 2, ay - 3, "#2B2533");
+    px(ax + 1, ay - 3, "#0C0910");
+  }
+
+  if (isBig) {
+    if (pose === "flying") {
+      paintBigBumbleWing(
+        px,
+        frame ? 33.5 : 31.0,
+        frame ? 12.4 : 9.2,
+        frame ? 7.2 : 5.8,
+        frame ? 4.5 : 7.2,
+        frame ? -0.38 : -0.30,
+        bigFrontPal,
+        bigFrontVein,
+      );
+    } else {
+      paintBigBumbleWing(px, 33.5, 14.2, 7.0, 3.5, -0.18, bigFrontPal, bigFrontVein);
+    }
+  } else if (pose === "flying") {
+    paintBumbleWing(
+      px,
+      frame ? 24.8 : 23.0,
+      frame ? 10.6 : 8.2,
+      frame ? 5.0 : 4.2,
+      frame ? 3.2 : 5.0,
+      frame ? -0.38 : -0.30,
+      BUMBLE_WING_FRONT,
+    );
+  } else {
+    paintBumbleWing(
+      px,
+      24.6,
+      12.0,
+      4.9,
+      2.4,
+      -0.18,
+      BUMBLE_WING_FRONT,
+    );
+  }
+
+  if (asleep) drawSleepZ(px, 1, 1);
+}
+
 const spriteCanvasCache = new Map<string, HTMLCanvasElement>();
 const spriteDataCache = new Map<string, string>();
 
@@ -1268,16 +1751,19 @@ function getCachedBeeCanvas(
   state: BeeVisualState,
   frame: 0 | 1,
   isCoordinator: boolean,
+  species: BeeSpecies = "bee",
 ): HTMLCanvasElement {
   const queen = isQueenSprite(name, isCoordinator);
   const pose = beeCanvasPose(state);
   const effectiveFrame: 0 | 1 = pose === "flying" ? frame : 0;
-  const key = `${name}\0${pose}\0${effectiveFrame}\0${queen ? 1 : 0}`;
+  const key = `${name}\0${pose}\0${effectiveFrame}\0${queen ? 1 : 0}\0${species}`;
   let cv = spriteCanvasCache.get(key);
   if (!cv) {
     if (spriteCanvasCache.size > 1024) spriteCanvasCache.clear();
     cv = document.createElement("canvas");
-    if (queen) {
+    if (species === "bumblebee") {
+      drawBumblebeeToCanvas(cv, name, state, effectiveFrame, queen);
+    } else if (queen) {
       drawQueenBeeToCanvas(cv, name, state, effectiveFrame);
     } else {
       drawBeeToCanvas(cv, name, state, effectiveFrame, false);
@@ -1293,8 +1779,9 @@ function blitCachedBee(
   state: BeeVisualState,
   frame: 0 | 1,
   isCoordinator: boolean,
+  species: BeeSpecies = "bee",
 ): void {
-  const src = getCachedBeeCanvas(name, state, frame, isCoordinator);
+  const src = getCachedBeeCanvas(name, state, frame, isCoordinator, species);
   if (dst.width !== src.width) dst.width = src.width;
   if (dst.height !== src.height) dst.height = src.height;
   const ctx = dst.getContext("2d");
@@ -1309,13 +1796,14 @@ export function beeDataUrl(
   state: BeeVisualState = "landed",
   frame: 0 | 1 = 0,
   isCoordinator = false,
+  species: BeeSpecies = "bee",
 ): string {
   const queen = isQueenSprite(name, isCoordinator);
-  const key = `${name}\0${state}\0${frame}\0${queen ? 1 : 0}`;
+  const key = `${name}\0${state}\0${frame}\0${queen ? 1 : 0}\0${species}`;
   const cached = spriteDataCache.get(key);
   if (cached) return cached;
   if (spriteDataCache.size > 1024) spriteDataCache.clear();
-  const url = getCachedBeeCanvas(name, state, frame, queen).toDataURL();
+  const url = getCachedBeeCanvas(name, state, frame, queen, species).toDataURL();
   spriteDataCache.set(key, url);
   return url;
 }
@@ -1325,6 +1813,8 @@ export function PixelBee({
   state,
   size = "md",
   isCoordinator = false,
+  species = "bee",
+  harnessProvider = null,
   hasError = false,
   showSleepZ = false,
   swarming = false,
@@ -1333,6 +1823,8 @@ export function PixelBee({
   state: BeeVisualState;
   size?: BeeSpriteSize;
   isCoordinator?: boolean;
+  species?: BeeSpecies;
+  harnessProvider?: HarnessProviderMeta | null;
   hasError?: boolean;
   showSleepZ?: boolean;
   swarming?: boolean;
@@ -1340,13 +1832,17 @@ export function PixelBee({
   const c0Ref = useRef<HTMLCanvasElement | null>(null);
   const c1Ref = useRef<HTMLCanvasElement | null>(null);
   const queen = isQueenSprite(name, isCoordinator);
+  const pose = beeCanvasPose(state);
+  const needsTwoFrames = pose === "flying";
   const canvasW = queen ? QUEEN_W : BEE_W;
   const canvasH = queen ? QUEEN_H : BEE_H;
 
   useEffect(() => {
-    if (c0Ref.current) blitCachedBee(c0Ref.current, name, state, 0, queen);
-    if (c1Ref.current) blitCachedBee(c1Ref.current, name, state, 1, queen);
-  }, [name, state, queen]);
+    if (c0Ref.current) blitCachedBee(c0Ref.current, name, state, 0, queen, species);
+    if (needsTwoFrames && c1Ref.current) {
+      blitCachedBee(c1Ref.current, name, state, 1, queen, species);
+    }
+  }, [name, state, queen, species, needsTwoFrames]);
 
   const sizeClass =
     size === "queen"
@@ -1366,23 +1862,53 @@ export function PixelBee({
                   : "";
   const hashVal = beeNameHash(name);
   const phaseMs = -((hashVal % 19) * 160);
+  const glowVars = beeGlowCssVars(name, queen, species);
   const swarmClasses =
     swarming && !queen ? `bee-swarming ${hashVal % 2 === 1 ? "bee-swarm-ccw" : ""}` : "";
+  const showHarnessLogos =
+    species === "bumblebee" &&
+    harnessProvider !== null &&
+    size !== "xs" &&
+    size !== "queen-xs" &&
+    !hasError &&
+    state !== "stopped";
+  const ProviderIcon = experimental_ProviderIcon;
 
   return (
     <span
-      className={`beebox ${sizeClass} ${queen ? "bee-queen" : ""} ${swarmClasses} ${hasError ? "bee-has-error" : ""}`}
+      className={`beebox ${sizeClass} ${queen ? "bee-queen" : ""} ${
+        species === "bumblebee" ? "bee-bumblebee" : ""
+      } ${swarmClasses} ${hasError ? "bee-has-error" : ""}`}
       data-state={state}
-      style={{ ["--bee-delay" as string]: `${phaseMs}ms` }}
+      style={{
+        ...glowVars,
+        ["--bee-delay" as string]: `${phaseMs}ms`,
+      }}
       aria-hidden="true"
     >
       {state === "working" && !hasError && <span className="bee-aura" />}
       {state === "thinking" && !hasError && <span className="bee-think-aura" />}
       {hasError && <span className="bee-error-aura" />}
+      <span className="bee-ground-shadow" aria-hidden="true" />
+      <span className="bee-focus-glow" aria-hidden="true" />
       <span className="beewrap">
         <canvas ref={c0Ref} width={canvasW} height={canvasH} />
-        <canvas ref={c1Ref} width={canvasW} height={canvasH} />
+        {needsTwoFrames && <canvas ref={c1Ref} width={canvasW} height={canvasH} />}
       </span>
+      {showHarnessLogos && harnessProvider && (
+        <span className="bee-harness-particles" aria-hidden="true">
+          {[0, 1].map((idx) => (
+            <i key={idx}>
+              <ProviderIcon
+                providerKind="agent"
+                provider={harnessProvider}
+                className="bee-harness-logo-icon"
+                aria-hidden={true}
+              />
+            </i>
+          ))}
+        </span>
+      )}
       {state === "working" && !hasError && (
         <span className="bee-sparks" aria-hidden="true">
           <i />

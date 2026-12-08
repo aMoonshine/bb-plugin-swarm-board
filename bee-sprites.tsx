@@ -1388,14 +1388,24 @@ export function PixelBee({
           <i />
           <i />
           <i />
+          <i />
+          <i />
+          <i />
         </span>
       )}
       {state === "thinking" && !hasError && (
-        <span className="bee-think-dots" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
+        <>
+          <span className="bee-sparks bee-sparks-soft" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+          <span className="bee-think-dots" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+        </>
       )}
       {hasError && (
         <span className="bee-error-bang" aria-hidden="true">

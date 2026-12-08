@@ -74,16 +74,6 @@ function beeTooltipText(member: SwarmMember, taskOrSummary?: string): string {
   return parts.join(" · ");
 }
 
-function statusDotStyle(state: BeeVisualState, hasError: boolean): { dot: string; ping: boolean } {
-  if (hasError) return { dot: "bg-red-500", ping: true };
-  if (state === "working") return { dot: "bg-emerald-400", ping: true };
-  if (state === "thinking") {
-    return { dot: "bg-amber-300 bg-gradient-to-tr from-emerald-400 to-amber-300", ping: true };
-  }
-  if (state === "waiting") return { dot: "bg-amber-400", ping: false };
-  return { dot: "bg-amber-200/45", ping: false };
-}
-
 function statusBadgeClass(state: BeeVisualState, hasError: boolean): string {
   if (hasError) return "border-red-500/40 bg-red-500/15 text-red-400";
   if (state === "working") return "border-emerald-500/40 bg-emerald-500/15 text-emerald-400";
@@ -231,7 +221,6 @@ export function HiveTeamSection({
       {coordinator && (() => {
         const st = resolveBeeState(coordinator);
         const hasErr = Boolean(coordinator.lastError) && !coordinator.killed;
-        const dot = statusDotStyle(st, hasErr);
         const digest = digests.get(coordinator.name);
         const selected = selectedAgent === coordinator.name;
         const model = shortModelName(coordinator.model);
@@ -258,11 +247,6 @@ export function HiveTeamSection({
                     isCoordinator
                     hasError={hasErr}
                     showSleepZ
-                  />
-                  <span
-                    className={`absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full ring-2 ring-background ${dot.dot} ${
-                      dot.ping ? "hive-status-ping" : ""
-                    }`}
                   />
                 </span>
                 <div className="min-w-0 flex-1">
@@ -352,7 +336,6 @@ export function HiveTeamSection({
               {visibleWorkers.map((member) => {
                 const st = resolveBeeState(member);
                 const hasErr = Boolean(member.lastError) && !member.killed;
-                const dot = statusDotStyle(st, hasErr);
                 const selected = selectedAgent === member.name;
                 const digest = digests.get(member.name);
                 const model = shortModelName(member.model);
@@ -383,11 +366,6 @@ export function HiveTeamSection({
                             size="md"
                             hasError={hasErr}
                             showSleepZ
-                          />
-                          <span
-                            className={`absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full ring-2 ring-background ${dot.dot} ${
-                              dot.ping ? "hive-status-ping" : ""
-                            }`}
                           />
                         </span>
                         <div className="min-w-0 flex-1">
@@ -2288,7 +2266,6 @@ export function HexHiveMap({
               const { x, y, member, queen, size, showLabel, maxLabelWidth } = bee;
               const st = resolveBeeState(member);
               const hasErr = Boolean(member.lastError) && !member.killed;
-              const dot = statusDotStyle(st, hasErr);
               const selected = selectedAgent === member.name;
               const digest = digests.get(member.name);
 
@@ -2317,13 +2294,12 @@ export function HexHiveMap({
                         top: `${y}px`,
                         transform: "translate(-50%, -50%)",
                       }}
-                      className={`hive-bee-btn pointer-events-auto absolute flex flex-col items-center rounded-lg px-0.5 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-                        selected
-                          ? "z-30 rounded-xl bg-amber-400/18 ring-2 ring-amber-300 shadow-[0_0_16px_rgba(251,191,36,0.45)]"
-                          : ""
+                      data-selected={selected ? "true" : undefined}
+                      aria-pressed={selected}
+                      className={`hive-bee-btn pointer-events-auto absolute flex flex-col items-center px-0.5 py-0.5 outline-none focus:outline-none ${
+                        selected ? "z-30" : ""
                       }`}
                     >
-                      {/* Tight wrapper around PixelBee so status dot ALWAYS sits neatly on the bee, never floating! */}
                       <span className="relative inline-flex items-center justify-center">
                         <PixelBee
                           name={member.name}
@@ -2333,15 +2309,6 @@ export function HexHiveMap({
                           hasError={hasErr}
                           showSleepZ
                           swarming={!queen && bee.groupSize >= 2}
-                        />
-                        <span
-                          className={`absolute rounded-full ring-2 ring-[#1c1306] ${
-                            queen
-                              ? "right-1 top-1 h-3 w-3"
-                              : size === "xs"
-                                ? "-right-1 -top-1 h-2 w-2"
-                                : "-right-1 -top-1 h-2.5 w-2.5"
-                          } ${dot.dot} ${dot.ping ? "hive-status-ping" : ""}`}
                         />
                       </span>
                       {!queen && showLabel && (

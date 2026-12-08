@@ -73,22 +73,22 @@
 /* Soft golden nectar aura behind working bees */
 .swarm-hive-root .bee-aura {
   position: absolute;
-  inset: -4px;
+  inset: -9px;
   border-radius: 999px;
-  background: radial-gradient(circle, rgba(251, 191, 36, 0.42) 0%, rgba(245, 158, 11, 0.14) 52%, transparent 74%);
+  background: radial-gradient(circle, rgba(253, 224, 71, 0.54) 0%, rgba(245, 158, 11, 0.22) 52%, transparent 76%);
   pointer-events: none;
-  animation: swarm-aura-breathe 2.2s ease-in-out var(--bee-delay) infinite;
+  animation: swarm-aura-breathe 1.5s ease-in-out var(--bee-delay) infinite;
 }
 
 .swarm-hive-root .beebox.bee-queen .bee-aura {
-  inset: -12px;
+  inset: -18px;
   background: radial-gradient(
-    ellipse 64% 58% at 50% 52%,
-    rgba(253, 224, 71, 0.46) 0%,
-    rgba(245, 158, 11, 0.22) 48%,
-    transparent 76%
+    ellipse 66% 60% at 50% 52%,
+    rgba(253, 224, 71, 0.58) 0%,
+    rgba(245, 158, 11, 0.28) 50%,
+    transparent 78%
   );
-  animation-duration: 2.8s;
+  animation-duration: 1.9s;
 }
 
 .swarm-hive-root .bee-think-aura {
@@ -134,6 +134,8 @@
 .swarm-hive-root .bee-sparks {
   position: absolute;
   inset: 0;
+  --spark-scale: 1;
+  --spark-power: 1;
   pointer-events: none;
   z-index: 2;
 }
@@ -141,78 +143,125 @@
 .swarm-hive-root .bee-sparks i {
   position: absolute;
   display: block;
-  width: 2.5px;
-  height: 2.5px;
-  border-radius: 0.5px;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 1px;
   background: #fef08a;
-  box-shadow: 0 0 4px rgba(251, 191, 36, 0.92);
+  box-shadow:
+    0 0 7px rgba(251, 191, 36, 0.96),
+    0 0 13px rgba(254, 240, 138, 0.56);
   opacity: 0;
-  --sx: 9px;
-  --sy: -10px;
-  animation: swarm-spark-twinkle 1s ease-out infinite;
+  --sx: 24px;
+  --sy: -24px;
+  animation: swarm-spark-twinkle 0.86s ease-out infinite;
 }
 
 .swarm-hive-root .bee-sparks i:nth-child(1) {
-  right: 20%;
-  top: 8%;
-  --sx: 9px;
-  --sy: -10px;
-  animation-duration: 0.92s;
+  right: 16%;
+  top: 10%;
+  --sx: 24px;
+  --sy: -26px;
+  animation-duration: 0.78s;
   animation-delay: calc(var(--bee-delay) * 0.2);
 }
 
 .swarm-hive-root .bee-sparks i:nth-child(2) {
-  right: 4%;
-  top: 28%;
+  right: 2%;
+  top: 34%;
   background: #fde047;
-  --sx: 12px;
-  --sy: -4px;
-  animation-duration: 1.12s;
-  animation-delay: calc(var(--bee-delay) * 0.2 - 0.36s);
+  --sx: 32px;
+  --sy: -8px;
+  animation-duration: 0.92s;
+  animation-delay: calc(var(--bee-delay) * 0.2 - 0.16s);
 }
 
 .swarm-hive-root .bee-sparks i:nth-child(3) {
   right: 36%;
   top: 2%;
   background: #fffbeb;
-  --sx: 4px;
-  --sy: -12px;
-  animation-duration: 1.04s;
-  animation-delay: calc(var(--bee-delay) * 0.2 - 0.68s);
+  --sx: 8px;
+  --sy: -30px;
+  animation-duration: 0.84s;
+  animation-delay: calc(var(--bee-delay) * 0.2 - 0.34s);
+}
+
+.swarm-hive-root .bee-sparks i:nth-child(4) {
+  right: 8%;
+  bottom: 18%;
+  background: #fbbf24;
+  --sx: 26px;
+  --sy: 18px;
+  animation-duration: 0.9s;
+  animation-delay: calc(var(--bee-delay) * 0.2 - 0.5s);
+}
+
+.swarm-hive-root .bee-sparks i:nth-child(5) {
+  left: 14%;
+  top: 12%;
+  background: #fef9c3;
+  --sx: -22px;
+  --sy: -22px;
+  animation-duration: 0.98s;
+  animation-delay: calc(var(--bee-delay) * 0.2 - 0.64s);
+}
+
+.swarm-hive-root .bee-sparks i:nth-child(6) {
+  left: 8%;
+  bottom: 16%;
+  background: #fcd34d;
+  --sx: -24px;
+  --sy: 14px;
+  animation-duration: 0.94s;
+  animation-delay: calc(var(--bee-delay) * 0.2 - 0.78s);
+}
+
+.swarm-hive-root .bee-sparks.bee-sparks-soft {
+  --spark-power: 0.68;
+}
+
+.swarm-hive-root .bee-sparks.bee-sparks-soft i {
+  width: 2.5px;
+  height: 2.5px;
+  background: #fef3c7;
+  box-shadow:
+    0 0 5px rgba(253, 224, 71, 0.78),
+    0 0 9px rgba(192, 132, 252, 0.42);
+  animation-duration: 1.35s;
+}
+
+.swarm-hive-root .beebox.sz-lg .bee-sparks,
+.swarm-hive-root .beebox.sz-queen-md .bee-sparks {
+  --spark-scale: 1.26;
 }
 
 .swarm-hive-root .beebox.sz-lg .bee-sparks i,
 .swarm-hive-root .beebox.sz-queen-md .bee-sparks i {
-  width: 3px;
-  height: 3px;
+  width: 4px;
+  height: 4px;
+}
+
+.swarm-hive-root .beebox.sz-queen .bee-sparks {
+  --spark-scale: 1.48;
 }
 
 .swarm-hive-root .beebox.sz-queen .bee-sparks i {
-  width: 3.5px;
-  height: 3.5px;
+  width: 4.5px;
+  height: 4.5px;
 }
 
-.swarm-hive-root .beebox.sz-queen .bee-sparks i:nth-child(1) {
-  --sx: 14px;
-  --sy: -14px;
+.swarm-hive-root .beebox.sz-sm .bee-sparks {
+  --spark-scale: 0.82;
 }
 
-.swarm-hive-root .beebox.sz-queen .bee-sparks i:nth-child(2) {
-  --sx: 16px;
-  --sy: -6px;
-}
-
-.swarm-hive-root .beebox.sz-queen .bee-sparks i:nth-child(3) {
-  --sx: 7px;
-  --sy: -16px;
+.swarm-hive-root .beebox.sz-xs .bee-sparks,
+.swarm-hive-root .beebox.sz-queen-xs .bee-sparks {
+  --spark-scale: 0.56;
 }
 
 .swarm-hive-root .beebox.sz-xs .bee-sparks i,
 .swarm-hive-root .beebox.sz-queen-xs .bee-sparks i {
-  width: 2px;
-  height: 2px;
-  --sx: 5px;
-  --sy: -6px;
+  width: 2.2px;
+  height: 2.2px;
 }
 
 /* Micro thinking pill (•••) floating above thinking bee's head */
@@ -422,37 +471,40 @@
   }
 }
 
-/* Energetic purposeful micro-work motion: darting hover with slight nose-down work dips */
+/* Energetic purposeful micro-work motion: lively darting hover with nose-down work dips */
 @keyframes swarm-bee-busy {
+  0%,
+  100% {
+    transform: translate(0px, 0px) rotate(0deg) scale(1);
+  }
+  16% {
+    transform: translate(-6.5px, 3.5px) rotate(-12deg) scale(1.03);
+  }
+  32% {
+    transform: translate(-2px, -6.5px) rotate(-4deg) scale(1.04);
+  }
+  48% {
+    transform: translate(7px, -2.5px) rotate(8deg) scale(1.02);
+  }
+  64% {
+    transform: translate(2.5px, 4.5px) rotate(5deg) scale(1.03);
+  }
+  80% {
+    transform: translate(-5.5px, -4px) rotate(-10deg) scale(1.04);
+  }
+}
+
+/* Lively levitation for focused thinking bees */
+@keyframes swarm-bee-think-hover {
   0%,
   100% {
     transform: translate(0px, 0px) rotate(0deg);
   }
-  18% {
-    transform: translate(-2.5px, 1.5px) rotate(-7deg);
+  33% {
+    transform: translate(-2px, -4.5px) rotate(-3deg);
   }
-  34% {
-    transform: translate(-1px, -3.5px) rotate(-2deg);
-  }
-  52% {
-    transform: translate(2.8px, -1.5px) rotate(4deg);
-  }
-  70% {
-    transform: translate(-2px, 1.8px) rotate(-8deg);
-  }
-  86% {
-    transform: translate(1.8px, -3px) rotate(2deg);
-  }
-}
-
-/* Calm, steady vertical levitation for focused thinking bees (no darting) */
-@keyframes swarm-bee-think-hover {
-  0%,
-  100% {
-    transform: translateY(0px);
-  }
-  50% {
-    transform: translateY(-3px);
+  66% {
+    transform: translate(2px, -2.5px) rotate(2.5deg);
   }
 }
 
@@ -474,44 +526,56 @@
     transform: translate(0px, 0px) rotate(0deg);
   }
   12.5% {
-    transform: translate(5px, -3.5px) rotate(-6deg);
+    transform: translate(8px, -5.5px) rotate(-11deg);
   }
   25% {
-    transform: translate(6.5px, 0.5px) rotate(-3deg);
+    transform: translate(10px, 1px) rotate(-5deg);
   }
   37.5% {
-    transform: translate(3.5px, 3.5px) rotate(4deg);
+    transform: translate(5.5px, 6px) rotate(7deg);
   }
   50% {
     transform: translate(0px, 0px) rotate(0deg);
   }
   62.5% {
-    transform: translate(-5px, -3.5px) rotate(6deg);
+    transform: translate(-8px, -5.5px) rotate(11deg);
   }
   75% {
-    transform: translate(-6.5px, 0.5px) rotate(3deg);
+    transform: translate(-10px, 1px) rotate(5deg);
   }
   87.5% {
-    transform: translate(-3.5px, 3.5px) rotate(-4deg);
+    transform: translate(-5.5px, 6px) rotate(-7deg);
   }
 }
 
 @keyframes swarm-spark-twinkle {
   0% {
     opacity: 0;
-    transform: translate(0px, 0px) scale(0.45);
+    transform: translate(0px, 0px) scale(0.55);
   }
-  22% {
+  18% {
     opacity: 1;
-    transform: translate(calc(var(--sx) * 0.35), calc(var(--sy) * 0.35)) scale(1.15);
+    transform: translate(
+        calc(var(--sx) * var(--spark-scale, 1) * var(--spark-power, 1) * 0.34),
+        calc(var(--sy) * var(--spark-scale, 1) * var(--spark-power, 1) * 0.34)
+      )
+      scale(1.3);
   }
-  56% {
-    opacity: 0.82;
-    transform: translate(calc(var(--sx) * 0.72), calc(var(--sy) * 0.72)) scale(0.8);
+  62% {
+    opacity: 0.88;
+    transform: translate(
+        calc(var(--sx) * var(--spark-scale, 1) * var(--spark-power, 1) * 0.78),
+        calc(var(--sy) * var(--spark-scale, 1) * var(--spark-power, 1) * 0.78)
+      )
+      scale(0.92);
   }
   100% {
     opacity: 0;
-    transform: translate(var(--sx), var(--sy)) scale(0.3);
+    transform: translate(
+        calc(var(--sx) * var(--spark-scale, 1) * var(--spark-power, 1)),
+        calc(var(--sy) * var(--spark-scale, 1) * var(--spark-power, 1))
+      )
+      scale(0.32);
   }
 }
 
@@ -724,48 +788,48 @@
 
 /* State-driven bee animations */
 
-/* 1. WORKING: rapid energetic wingbeat + purposeful micro-work motion */
+/* 1. WORKING: rapid energetic wingbeat + lively purposeful work motion */
 .swarm-hive-root .beebox[data-state="working"] .beewrap canvas:nth-child(2) {
-  animation: swarm-bee-flap 0.12s steps(1, end) infinite;
+  animation: swarm-bee-flap 0.085s steps(1, end) infinite;
 }
 
 .swarm-hive-root .beebox[data-state="working"] .beewrap {
-  animation: swarm-bee-busy 1.65s ease-in-out var(--bee-delay) infinite;
+  animation: swarm-bee-busy 1.1s ease-in-out var(--bee-delay) infinite;
 }
 
 /* Queen Bee ("матка") working: brisk yet regal wingbeats */
 .swarm-hive-root .beebox.bee-queen[data-state="working"] .beewrap canvas:nth-child(2) {
-  animation: swarm-bee-flap 0.2s steps(1, end) infinite;
+  animation: swarm-bee-flap 0.13s steps(1, end) infinite;
 }
 
 .swarm-hive-root .beebox.bee-queen[data-state="working"] .beewrap {
-  animation: swarm-bee-busy 2.3s ease-in-out infinite;
+  animation: swarm-bee-busy 1.55s ease-in-out infinite;
 }
 
 /* Multi-bee chamber collective figure-8 waggle dance (working bees only) */
 .swarm-hive-root .beebox.bee-swarming[data-state="working"] .beewrap {
-  animation: swarm-bee-waggle 2.8s ease-in-out var(--bee-delay) infinite;
+  animation: swarm-bee-waggle 1.85s ease-in-out var(--bee-delay) infinite;
 }
 
 .swarm-hive-root .beebox.bee-swarming.bee-swarm-ccw[data-state="working"] .beewrap {
   animation-direction: reverse;
 }
 
-/* 2. THINKING: steady focused wingbeat + calm smooth vertical levitation */
+/* 2. THINKING: brisk focused wingbeat + lively levitation */
 .swarm-hive-root .beebox[data-state="thinking"] .beewrap canvas:nth-child(2) {
-  animation: swarm-bee-flap 0.22s steps(1, end) infinite;
+  animation: swarm-bee-flap 0.18s steps(1, end) infinite;
 }
 
 .swarm-hive-root .beebox[data-state="thinking"] .beewrap {
-  animation: swarm-bee-think-hover 2.8s ease-in-out var(--bee-delay) infinite;
+  animation: swarm-bee-think-hover 2s ease-in-out var(--bee-delay) infinite;
 }
 
 .swarm-hive-root .beebox.bee-queen[data-state="thinking"] .beewrap canvas:nth-child(2) {
-  animation: swarm-bee-flap 0.3s steps(1, end) infinite;
+  animation: swarm-bee-flap 0.24s steps(1, end) infinite;
 }
 
 .swarm-hive-root .beebox.bee-queen[data-state="thinking"] .beewrap {
-  animation: swarm-bee-think-hover 3.4s ease-in-out infinite;
+  animation: swarm-bee-think-hover 2.5s ease-in-out infinite;
 }
 
 /* 3. WAITING (perched alert): folded wings (NO flapping), super subtle breathing settle even in multi-bee chambers */
@@ -890,7 +954,26 @@
 
 .swarm-hive-root .hive-bee-btn:hover {
   z-index: 25;
-  filter: drop-shadow(0 0 8px rgba(251, 191, 36, 0.45));
+  filter: drop-shadow(0 0 8px rgba(251, 191, 36, 0.55));
+}
+
+.swarm-hive-root .hive-bee-btn:focus-visible {
+  outline: none;
+  filter:
+    drop-shadow(0 0 6px rgba(254, 240, 138, 0.85))
+    drop-shadow(0 0 12px rgba(251, 191, 36, 0.58));
+}
+
+.swarm-hive-root .hive-bee-btn[data-selected="true"] {
+  z-index: 30;
+  filter:
+    drop-shadow(0 0 6px rgba(254, 240, 138, 0.92))
+    drop-shadow(0 0 15px rgba(251, 191, 36, 0.68));
+}
+
+.swarm-hive-root .hive-bee-btn[data-selected="true"] .beebox[data-state="stopped"] {
+  opacity: 1;
+  filter: saturate(1) brightness(1.14);
 }
 
 .swarm-hive-root .hive-status-ping::after {

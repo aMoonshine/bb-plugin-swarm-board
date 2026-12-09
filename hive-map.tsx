@@ -38,14 +38,51 @@ import {
   DEFAULT_HIVE_VISUAL_SETTINGS,
   GOLDEN_HONEYCOMB_SKIN,
   hiveVisualCssVars,
-  loadHiveVisualSettings,
   resolveEffectiveHiveSkin,
-  saveHiveVisualSettings,
   type HiveSkinActiveCells,
   type HiveSurfacePattern,
   type HiveVisualSettings,
 } from "./hive-skins.js";
+import {
+  setHiveVisualSettingsState,
+  setSwarmCalmMode,
+  useHiveVisualSettings,
+  useSwarmCalmMode,
+} from "./swarm-store.js";
 import type { SwarmBoardSnapshot, SwarmMember } from "./swarm-contract.js";
+
+export function useHiveRootVisualProps() {
+  const calmMode = useSwarmCalmMode();
+  const visualSettings = useHiveVisualSettings();
+  const effectiveSkin = useMemo(
+    () => resolveEffectiveHiveSkin(visualSettings),
+    [visualSettings],
+  );
+  const visualCssVars = useMemo(
+    () => hiveVisualCssVars(visualSettings, effectiveSkin),
+    [visualSettings, effectiveSkin],
+  );
+  const animSettingOff = visualSettings.animationIntensity <= 0;
+  const hasCustomBeeFilter =
+    Math.abs(visualSettings.beeBrightness * effectiveSkin.bees.defaultBrightness - 1) > 0.01 ||
+    Math.abs(visualSettings.beeSaturation * effectiveSkin.bees.defaultSaturation - 1) > 0.01 ||
+    Math.abs(effectiveSkin.bees.defaultHueShift) > 0.5;
+  return {
+    calmMode,
+    visualSettings,
+    effectiveSkin,
+    visualCssVars,
+    animSettingOff,
+    hasCustomBeeFilter,
+    rootDataAttrs: {
+      "data-hive-pattern": effectiveSkin.surfacePattern,
+      "data-particle-style": effectiveSkin.particles.style,
+      "data-anim-off": animSettingOff ? "true" : undefined,
+      "data-particles-off": visualSettings.particleIntensity <= 0 ? "true" : undefined,
+      "data-custom-bee-filter": hasCustomBeeFilter ? "true" : undefined,
+    } as const,
+  };
+}
 
 export { formatBeeStatusText, resolveBeeState };
 
@@ -263,7 +300,12 @@ export function HiveTeamSection({
   providersById?: ReadonlyMap<string, HarnessProviderMeta>;
   onOpenSubthread?: (bbThreadId: string) => void;
 }) {
+  const { calmMode, visualCssVars, rootDataAttrs } = useHiveRootVisualProps();
   const [crewFilter, setCrewFilter] = useState<"all" | "active" | "done">("all");
+  const swarmIdentity = data.swarmId ?? data.rootThreadId ?? data.providerThreadId ?? "";
+  useEffect(() => {
+    setCrewFilter("all");
+  }, [swarmIdentity]);
   const digests = useMemo(() => buildMemberDigests(data), [data]);
   const coordinator =
     data.members.find((m) => m.role === "coordinator") ??
@@ -295,15 +337,20 @@ export function HiveTeamSection({
   );
   const doneWorkerCount = allWorkers.length - activeWorkerCount;
 
+  const effectiveCrewFilter = allWorkers.length > 3 ? crewFilter : "all";
   const visibleWorkers = useMemo(() => {
-    if (crewFilter === "active") return allWorkers.filter((w) => resolveBeeState(w) !== "stopped");
-    if (crewFilter === "done") return allWorkers.filter((w) => resolveBeeState(w) === "stopped");
+    if (effectiveCrewFilter === "active") return allWorkers.filter((w) => resolveBeeState(w) !== "stopped");
+    if (effectiveCrewFilter === "done") return allWorkers.filter((w) => resolveBeeState(w) === "stopped");
     return allWorkers;
-  }, [allWorkers, crewFilter]);
+  }, [allWorkers, effectiveCrewFilter]);
   const ProviderIcon = experimental_ProviderIcon;
 
   return (
-    <section className="swarm-hive-root space-y-3">
+    <section
+      className={`swarm-hive-root space-y-3 ${calmMode ? "swarm-hive-calm" : ""}`}
+      style={visualCssVars as CSSProperties}
+      {...rootDataAttrs}
+    >
       {orchestrators.length > 0 && (
         <div
           className="grid gap-2"
@@ -1566,6 +1613,7 @@ export function HexHiveMap({
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const pendingFocusCellRef = useRef<string | null>(null);
+  const panResetTimerRef = useRef<number | null>(null);
   const panStateRef = useRef<{
     active: boolean;
     moved: boolean;
@@ -1580,16 +1628,40 @@ export function HexHiveMap({
   const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null);
   const [hoveredBeeName, setHoveredBeeName] = useState<string | null>(null);
   const [zoomScale, setZoomScale] = useState(1);
-  const [calmMode, setCalmMode] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
-  const [visualSettings, setVisualSettings] = useState<HiveVisualSettings>(() =>
-    loadHiveVisualSettings(),
-  );
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  const {
+    calmMode,
+    visualSettings,
+    effectiveSkin,
+    visualCssVars,
+    animSettingOff,
+    rootDataAttrs,
+  } = useHiveRootVisualProps();
+
+  const swarmIdentity = data.swarmId ?? data.rootThreadId ?? data.providerThreadId ?? "";
+  useEffect(() => {
+    setSelectedGroupId(null);
+    setHoveredGroupId(null);
+    setHoveredBeeName(null);
+    setZoomScale(1);
+    pendingFocusCellRef.current = null;
+    if (panStateRef.current) panStateRef.current.active = false;
+    setIsPanning(false);
+  }, [swarmIdentity]);
+
+  useEffect(() => {
+    return () => {
+      if (panResetTimerRef.current !== null) {
+        window.clearTimeout(panResetTimerRef.current);
+        panResetTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const handleVisualSettingsChange = (next: HiveVisualSettings) => {
-    setVisualSettings(next);
-    saveHiveVisualSettings(next);
+    setHiveVisualSettingsState(next);
   };
 
   const handleResetVisualSettings = () => {
@@ -1597,18 +1669,9 @@ export function HexHiveMap({
       ...DEFAULT_HIVE_VISUAL_SETTINGS,
       customSkins: visualSettings.customSkins,
     };
-    setVisualSettings(reset);
-    saveHiveVisualSettings(reset);
+    setHiveVisualSettingsState(reset);
   };
 
-  const effectiveSkin = useMemo(
-    () => resolveEffectiveHiveSkin(visualSettings),
-    [visualSettings],
-  );
-  const visualCssVars = useMemo(
-    () => hiveVisualCssVars(visualSettings, effectiveSkin),
-    [visualSettings, effectiveSkin],
-  );
   const hasCustomAppearance =
     visualSettings.skinId !== DEFAULT_HIVE_VISUAL_SETTINGS.skinId ||
     visualSettings.backgroundHueShift !== 0 ||
@@ -1620,14 +1683,9 @@ export function HexHiveMap({
     visualSettings.beeSaturation !== 1 ||
     visualSettings.animationIntensity !== 1 ||
     visualSettings.particleIntensity !== 1;
-  const animSettingOff = visualSettings.animationIntensity <= 0;
   const ambientPaused = calmMode || animSettingOff;
   const animSpeedFactor = Math.max(0.1, visualSettings.animationIntensity);
   const showParticles = visualSettings.particleIntensity > 0;
-  const hasCustomBeeFilter =
-    Math.abs(visualSettings.beeBrightness * effectiveSkin.bees.defaultBrightness - 1) > 0.01 ||
-    Math.abs(visualSettings.beeSaturation * effectiveSkin.bees.defaultSaturation - 1) > 0.01 ||
-    Math.abs(effectiveSkin.bees.defaultHueShift) > 0.5;
   const waxRimColor = mixSvgColor(effectiveSkin.activeCells.honeyMid, effectiveSkin.activeCells.centerGlow, 0.34);
   const activeBevelHighlight = mixSvgColor(effectiveSkin.activeCells.centerGlow, "#FFFBEB", 0.45);
 
@@ -1787,12 +1845,26 @@ export function HexHiveMap({
     }
   }, [layout.stageW, layout.R, containerWidth]);
 
-  const handleWheel: React.WheelEventHandler<HTMLDivElement> = (e) => {
-    if (!e.ctrlKey && !e.metaKey) return;
-    e.preventDefault();
-    const factor = Math.exp(-e.deltaY * 0.0025);
-    setZoomScale((z) => Math.max(0.75, Math.min(layout.zmax, Number((z * factor).toFixed(2)))));
-  };
+  const zmaxRef = useRef(layout.zmax);
+  zmaxRef.current = layout.zmax;
+
+  // Non-passive native wheel listener so Ctrl/Meta+Wheel zooms only the Hive without triggering Chromium page zoom.
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.0025);
+      const maxZ = zmaxRef.current;
+      setZoomScale((z) => {
+        const base = Math.min(maxZ, z);
+        return Math.max(0.75, Math.min(maxZ, Number((base * factor).toFixed(2))));
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
 
   const handlePointerDown: React.PointerEventHandler<HTMLDivElement> = (e) => {
     if (e.button !== 0 || !canPan) return;
@@ -1828,7 +1900,11 @@ export function HexHiveMap({
       panStateRef.current.active = false;
     }
     if (isPanning) {
-      window.setTimeout(() => setIsPanning(false), 30);
+      if (panResetTimerRef.current !== null) window.clearTimeout(panResetTimerRef.current);
+      panResetTimerRef.current = window.setTimeout(() => {
+        panResetTimerRef.current = null;
+        setIsPanning(false);
+      }, 30);
     }
   };
 
@@ -1840,17 +1916,14 @@ export function HexHiveMap({
     stats.thinking > 0 ||
     coordState === "working" ||
     coordState === "thinking";
-  const zoomPct = Math.round(zoomScale * 100);
+  const effectiveZoom = Math.max(0.7, Math.min(layout.zmax, zoomScale));
+  const zoomPct = Math.round(effectiveZoom * 100);
 
   return (
     <section
       className={`swarm-hive-root min-w-0 w-full space-y-2 ${calmMode ? "swarm-hive-calm" : ""}`}
       style={visualCssVars as CSSProperties}
-      data-hive-pattern={effectiveSkin.surfacePattern}
-      data-particle-style={effectiveSkin.particles.style}
-      data-anim-off={visualSettings.animationIntensity <= 0 ? "true" : undefined}
-      data-particles-off={visualSettings.particleIntensity <= 0 ? "true" : undefined}
-      data-custom-bee-filter={hasCustomBeeFilter ? "true" : undefined}
+      {...rootDataAttrs}
     >
       {/* Top Hive Control & Telemetry Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -1988,7 +2061,7 @@ export function HexHiveMap({
           </button>
           <button
             type="button"
-            onClick={() => setCalmMode((c) => !c)}
+            onClick={() => setSwarmCalmMode(!calmMode)}
             className={`rounded border px-2 py-0.5 text-[10px] transition-colors ${
               calmMode
                 ? "border-border bg-card text-muted-foreground hover:bg-accent"
@@ -2004,7 +2077,9 @@ export function HexHiveMap({
           </button>
           <button
             type="button"
-            onClick={() => setZoomScale((z) => Math.max(0.75, Number((z - 0.2).toFixed(2))))}
+            onClick={() =>
+              setZoomScale((z) => Math.max(0.75, Number((Math.min(layout.zmax, z) - 0.2).toFixed(2))))
+            }
             className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
             title="Zoom out"
           >
@@ -2016,14 +2091,14 @@ export function HexHiveMap({
             className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
             title="Fit hive to view"
           >
-            {zoomScale === 1 ? "Fit" : `${zoomPct}%`}
+            {Math.abs(effectiveZoom - 1) < 0.01 ? "Fit" : `${zoomPct}%`}
           </button>
           <button
             type="button"
             onClick={() =>
-              setZoomScale((z) => Math.min(layout.zmax, Number((z + 0.25).toFixed(2))))
+              setZoomScale((z) => Math.min(layout.zmax, Number((Math.min(layout.zmax, z) + 0.25).toFixed(2))))
             }
-            disabled={zoomScale >= layout.zmax - 0.01}
+            disabled={effectiveZoom >= layout.zmax - 0.01}
             className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-45"
             title="Zoom in"
           >
@@ -2044,10 +2119,10 @@ export function HexHiveMap({
       {/* Golden Honeycomb Cavern Viewport */}
       <div
         ref={viewportRef}
-        onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onPointerLeave={handlePointerUp}
         className={`hive-cavern w-full min-w-0 ${
           canPan
@@ -3047,6 +3122,7 @@ export function HexHiveMap({
                           <circle cx="0" cy="-2" r="1.1" fill="#FFFFFF" fillOpacity="0.82" />
                           {!ambientPaused && (
                             <animateMotion
+                              key={`orb-${fig8}-${animSpeedFactor.toFixed(2)}`}
                               dur={`${(orb.dur / animSpeedFactor).toFixed(2)}s`}
                               begin={`${(orb.begin / animSpeedFactor).toFixed(2)}s`}
                               repeatCount="indefinite"
@@ -3192,6 +3268,7 @@ export function HexHiveMap({
                         )}
                         <circle r={2.1} fill={senderColor} opacity={0.68}>
                           <animateMotion
+                            key={`trail-${geom.path}-${durSec.toFixed(2)}`}
                             dur={`${durSec.toFixed(2)}s`}
                             begin={`-${(0.14 * durSec).toFixed(2)}s`}
                             repeatCount="indefinite"
@@ -3237,6 +3314,7 @@ export function HexHiveMap({
                             </>
                           )}
                           <animateMotion
+                            key={`parcel-${geom.path}-${durSec.toFixed(2)}`}
                             dur={`${durSec.toFixed(2)}s`}
                             repeatCount="indefinite"
                             rotate="auto"
@@ -3521,7 +3599,17 @@ export function HexHiveMap({
                           variant="outline"
                           className={`shrink-0 px-1.5 py-0 text-[9.5px] font-medium ${statusBadgeClass(st, hasErr)}`}
                         >
-                          {hasErr ? "error" : st === "stopped" ? "done" : st}
+                          {hasErr
+                            ? "error"
+                            : species === "bumblebee"
+                              ? st === "stopped"
+                                ? "archived"
+                                : st === "waiting"
+                                  ? "ready"
+                                  : st
+                              : st === "stopped"
+                                ? "done"
+                                : st}
                         </Badge>
                       </div>
                       <p className="truncate text-[10.5px] text-muted-foreground">

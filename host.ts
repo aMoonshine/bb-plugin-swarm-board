@@ -1,6 +1,6 @@
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
-import { readSwarmBoard, readSwarmScreenshot, readSwarmSummary } from "./swarm-board.js";
-import { swarmHostContract } from "./swarm-contract.js";
+import { readSwarmBoard, readSwarmScreenshot, readSwarmSummary } from "./swarm-board.ts";
+import { swarmHostContract } from "./swarm-contract.ts";
 
 export default experimental_defineHostEntry({
   contract: swarmHostContract,

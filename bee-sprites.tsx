@@ -366,30 +366,6 @@ function drawVeinedWing(px: PxFn, spec: WingSpec, pal: WingPalette): void {
   });
 }
 
-function drawSleepZ(px: PxFn, ox: number, oy: number): void {
-  const zPts: ReadonlyArray<[number, number]> = [
-    [0, 0],
-    [1, 0],
-    [2, 0],
-    [3, 0],
-    [4, 0],
-    [3, 1],
-    [2, 2],
-    [1, 3],
-    [0, 4],
-    [1, 4],
-    [2, 4],
-    [3, 4],
-    [4, 4],
-  ];
-  for (const [dx, dy] of zPts) {
-    px(ox + dx + 1, oy + dy + 1, "rgba(28,16,4,0.76)");
-  }
-  for (const [dx, dy] of zPts) {
-    px(ox + dx, oy + dy, dy === 0 ? "#FFFBEB" : dy === 4 ? "#FCD34D" : "#FDE68A");
-  }
-}
-
 const WORKER_WINGS: Record<BeeCanvasPose, ReadonlyArray<{ back: WingSpec; front: WingSpec }>> = {
   flying: [
     // Frame 0: crisp high upstroke
@@ -804,10 +780,6 @@ function drawBeeToCanvas(
   px(13, 6, ramp.ol);
 
   drawVeinedWing(px, wingPair.front, asleep ? WORKER_WING_SLEEP_FRONT : WORKER_WING_FRONT);
-
-  if (asleep) {
-    drawSleepZ(px, 1, 1);
-  }
 }
 
 const QUEEN_WINGS: Record<BeeCanvasPose, ReadonlyArray<{ back: WingSpec; front: WingSpec }>> = {
@@ -1331,10 +1303,6 @@ function drawQueenBeeToCanvas(
   });
 
   drawVeinedWing(px, wingPair.front, asleep ? QUEEN_WING_SLEEP_FRONT : QUEEN_WING_FRONT);
-
-  if (asleep) {
-    drawSleepZ(px, 1, 1);
-  }
 }
 
 const BUMBLE_WING_FRONT = {
@@ -1501,8 +1469,8 @@ function drawBumblebeeToCanvas(
   const brx = isBig ? 19.2 : 13.6;
   const bry = isBig ? 13.4 : 10.2;
 
-  const bigBackPal = asleep ? BUMBLE_WING_SLEEP_BACK : BUMBLE_WING_BACK;
-  const bigFrontPal = asleep ? BUMBLE_WING_SLEEP_FRONT : BUMBLE_WING_FRONT;
+  const backPal = asleep ? BUMBLE_WING_SLEEP_BACK : BUMBLE_WING_BACK;
+  const frontPal = asleep ? BUMBLE_WING_SLEEP_FRONT : BUMBLE_WING_FRONT;
   const bigBackVein = asleep ? "rgba(100, 116, 139, 0.28)" : "rgba(100, 116, 139, 0.38)";
   const bigFrontVein = asleep ? "rgba(148, 163, 184, 0.36)" : "rgba(148, 163, 184, 0.48)";
 
@@ -1515,11 +1483,11 @@ function drawBumblebeeToCanvas(
         frame ? 6.6 : 5.4,
         frame ? 4.2 : 6.8,
         frame ? -0.32 : -0.22,
-        bigBackPal,
+        backPal,
         bigBackVein,
       );
     } else {
-      paintBigBumbleWing(px, 36.5, 12.8, 6.5, 3.2, -0.16, bigBackPal, bigBackVein);
+      paintBigBumbleWing(px, 36.5, 12.8, 6.5, 3.2, -0.16, backPal, bigBackVein);
     }
   } else if (pose === "flying") {
     paintBumbleWing(
@@ -1529,7 +1497,7 @@ function drawBumblebeeToCanvas(
       frame ? 4.6 : 3.8,
       frame ? 3.0 : 4.8,
       frame ? -0.32 : -0.22,
-      BUMBLE_WING_BACK,
+      backPal,
     );
   } else {
     paintBumbleWing(
@@ -1539,7 +1507,7 @@ function drawBumblebeeToCanvas(
       4.5,
       2.2,
       -0.16,
-      BUMBLE_WING_BACK,
+      backPal,
     );
   }
 
@@ -1714,11 +1682,11 @@ function drawBumblebeeToCanvas(
         frame ? 7.2 : 5.8,
         frame ? 4.5 : 7.2,
         frame ? -0.38 : -0.30,
-        bigFrontPal,
+        frontPal,
         bigFrontVein,
       );
     } else {
-      paintBigBumbleWing(px, 33.5, 14.2, 7.0, 3.5, -0.18, bigFrontPal, bigFrontVein);
+      paintBigBumbleWing(px, 33.5, 14.2, 7.0, 3.5, -0.18, frontPal, bigFrontVein);
     }
   } else if (pose === "flying") {
     paintBumbleWing(
@@ -1728,7 +1696,7 @@ function drawBumblebeeToCanvas(
       frame ? 5.0 : 4.2,
       frame ? 3.2 : 5.0,
       frame ? -0.38 : -0.30,
-      BUMBLE_WING_FRONT,
+      frontPal,
     );
   } else {
     paintBumbleWing(
@@ -1738,11 +1706,9 @@ function drawBumblebeeToCanvas(
       4.9,
       2.4,
       -0.18,
-      BUMBLE_WING_FRONT,
+      frontPal,
     );
   }
-
-  if (asleep) drawSleepZ(px, 1, 1);
 }
 
 const spriteCanvasCache = new Map<string, HTMLCanvasElement>();
@@ -1944,7 +1910,12 @@ export function PixelBee({
           !
         </span>
       )}
-      {showSleepZ && state === "stopped" && !hasError && <span className="bee-zzz">z</span>}
+      {showSleepZ && state === "stopped" && !hasError && (
+        <span className="bee-sleep" aria-hidden="true">
+          <span className="bee-zzz bee-zzz-1">z</span>
+          <span className="bee-zzz bee-zzz-2">z</span>
+        </span>
+      )}
     </span>
   );
 }

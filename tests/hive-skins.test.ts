@@ -514,3 +514,45 @@ test("exportHiveSkinJson -> validateHiveSkinJson round-trips baked settings clea
     assert.equal(sanitizedRes.skin.description, "Safe tag code  text");
   }
 });
+
+
+test("HiveSettingsPanel resets baked tint/hue/bee-filter overrides on custom skin import while keeping motion intensities", () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const panelSrc = readFileSync(join(here, "..", "hive-settings-panel.tsx"), "utf8");
+
+  // Importing a baked skin JSON must reset color/filter sliders so adjustments are never double-applied.
+  const importBlock = /const applyImportedJson =[\s\S]*?onChange\(\{[\s\S]*?\}\);/.exec(panelSrc)?.[0] ?? "";
+  assert.ok(importBlock.length > 0, "Expected applyImportedJson in hive-settings-panel.tsx");
+  for (const field of [
+    "backgroundHueShift",
+    "emptyCellTint",
+    "emptyCellBrightness",
+    "activeCellTint",
+    "activeCellBrightness",
+    "beeBrightness",
+    "beeSaturation",
+  ]) {
+    assert.match(
+      importBlock,
+      new RegExp(`${field}:\\s*DEFAULT_HIVE_VISUAL_SETTINGS\\.${field}`),
+      `applyImportedJson must reset ${field} to DEFAULT_HIVE_VISUAL_SETTINGS`,
+    );
+  }
+  assert.doesNotMatch(
+    importBlock,
+    /animationIntensity:\s*DEFAULT_HIVE_VISUAL_SETTINGS/,
+    "applyImportedJson must preserve user animationIntensity",
+  );
+  assert.doesNotMatch(
+    importBlock,
+    /particleIntensity:\s*DEFAULT_HIVE_VISUAL_SETTINGS/,
+    "applyImportedJson must preserve user particleIntensity",
+  );
+
+  // Blob download revokes object URL asynchronously so Chromium never aborts the download.
+  assert.match(panelSrc, /setTimeout\(\(\)\s*=>\s*URL\.revokeObjectURL\(url\)/);
+
+  // TintPickerRow should associate only a single <label htmlFor={id}> with the color input.
+  const tintRowBlock = /function TintPickerRow\([\s\S]*?interface SkinCardProps/.exec(panelSrc)?.[0] ?? "";
+  assert.equal((tintRowBlock.match(/htmlFor=\{id\}/g) ?? []).length, 1);
+});

@@ -309,31 +309,55 @@ function useSwarmTabVisible({ threadId }: ExperimentalThreadTabProps): boolean {
 
   useEffect(() => {
     if (disabled) return;
+    let cancelled = false;
+    let rafId: number | null = null;
+
     if (pendingOpenThreads.has(threadId)) {
+      let opened = false;
       try {
-        const opened = panel.openTab(SWARM_FIXED_TAB);
+        opened = Boolean(panel.openTab(SWARM_FIXED_TAB));
         if (opened) pendingOpenThreads.delete(threadId);
       } catch {
         // Ignore surfaces without a side panel.
       }
+      if (!opened && typeof window !== "undefined") {
+        rafId = window.requestAnimationFrame(() => {
+          if (cancelled || isSwarmDisabled() || !pendingOpenThreads.has(threadId)) return;
+          try {
+            if (panel.openTab(SWARM_FIXED_TAB)) {
+              pendingOpenThreads.delete(threadId);
+            }
+          } catch {
+            // Ignore surfaces without a side panel.
+          }
+        });
+      }
     }
 
-    if (!hasData) return;
-    const prev = prevStateRef.current;
-    const transitionedToLive = prev !== null && prev.threadId === threadId && !prev.exists && exists;
-    prevStateRef.current = { threadId, exists };
+    if (hasData) {
+      const prev = prevStateRef.current;
+      const transitionedToLive = prev !== null && prev.threadId === threadId && !prev.exists && exists;
+      prevStateRef.current = { threadId, exists };
 
-    if (!exists || !autoOpenEnabled) return;
-    const key = `${threadId}:${swarmId ?? "default"}`;
-    if (autoOpenedSwarms.has(key)) return;
-    if (!transitionedToLive && !isRecentSwarm(createdAt)) return;
-
-    try {
-      const opened = panel.openTab(SWARM_FIXED_TAB);
-      if (opened) autoOpenedSwarms.add(key);
-    } catch {
-      // Ignore surfaces without a side panel.
+      if (exists && autoOpenEnabled) {
+        const key = `${threadId}:${swarmId ?? "default"}`;
+        if (!autoOpenedSwarms.has(key) && (transitionedToLive || isRecentSwarm(createdAt))) {
+          try {
+            const opened = panel.openTab(SWARM_FIXED_TAB);
+            if (opened) autoOpenedSwarms.add(key);
+          } catch {
+            // Ignore surfaces without a side panel.
+          }
+        }
+      }
     }
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
   }, [autoOpenEnabled, createdAt, disabled, exists, hasData, manuallyOpened, panel, swarmId, threadId, uiTick]);
 
   if (disabled) return false;
@@ -501,6 +525,7 @@ function useHeaderSwarmSummaries(threadIds: readonly string[]): Map<string, Swar
     rpc
       .call("getSwarmSummaries", { threadIds: missing })
       .then((res) => {
+        if (isSwarmDisabled()) return;
         if (Array.isArray(res?.summaries)) {
           upsertSwarmSummaries(res.summaries);
         }
@@ -525,13 +550,13 @@ function HiveOutlineIcon({ className }: { className?: string }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.65"
+      strokeWidth="1.5"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
       className={className}
     >
-      <path d="M20.4 12 16.2 19.27H7.8L3.6 12 7.8 4.73h8.4L20.4 12Z" />
+      <path d="M20.5 12 16.25 19.36H7.75L3.5 12 7.75 4.64h8.5L20.5 12Z" />
     </svg>
   );
 }

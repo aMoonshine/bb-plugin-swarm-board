@@ -353,10 +353,7 @@ function TintPickerRow({
         {label}
       </label>
       <div className="flex items-center gap-1.5">
-        <label
-          htmlFor={id}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-amber-500/25 bg-background/70 px-1.5 py-0.5 transition-colors hover:border-amber-400/50"
-        >
+        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-amber-500/25 bg-background/70 px-1.5 py-0.5 transition-colors hover:border-amber-400/50">
           <input
             id={id}
             type="color"
@@ -574,7 +571,7 @@ export function HiveSettingsPanel({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const applyImportedJson = (rawJson: string) => {
@@ -613,6 +610,13 @@ export function HiveSettingsPanel({
       ...settings,
       customSkins: nextCustomSkins,
       skinId: finalSkin.id,
+      backgroundHueShift: DEFAULT_HIVE_VISUAL_SETTINGS.backgroundHueShift,
+      emptyCellTint: DEFAULT_HIVE_VISUAL_SETTINGS.emptyCellTint,
+      emptyCellBrightness: DEFAULT_HIVE_VISUAL_SETTINGS.emptyCellBrightness,
+      activeCellTint: DEFAULT_HIVE_VISUAL_SETTINGS.activeCellTint,
+      activeCellBrightness: DEFAULT_HIVE_VISUAL_SETTINGS.activeCellBrightness,
+      beeBrightness: DEFAULT_HIVE_VISUAL_SETTINGS.beeBrightness,
+      beeSaturation: DEFAULT_HIVE_VISUAL_SETTINGS.beeSaturation,
     });
 
     setImportFeedback({

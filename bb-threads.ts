@@ -1,6 +1,6 @@
-import { basename } from "node:path";
 import {
   emptySwarmBoardSnapshot,
+  swarmMentionPattern,
   type SwarmBoardSnapshot,
   type SwarmMember,
   type SwarmMessage,
@@ -113,6 +113,12 @@ export function normalizeSubthreadName(
   return unique;
 }
 
+function pathBasename(rawPath: string): string {
+  const clean = rawPath.trim().replace(/[\\/]+$/, "");
+  const slashIdx = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+  return (slashIdx >= 0 ? clean.slice(slashIdx + 1) : clean) || rawPath.trim();
+}
+
 function extractItemActivity(item: Record<string, unknown>): {
   text: string;
   kind: "tool" | "thinking";
@@ -123,13 +129,13 @@ function extractItemActivity(item: Record<string, unknown>): {
   }
   const pathVal = nonEmpty(item.path) ?? nonEmpty(item.filePath);
   if (type === "fileRead") {
-    return { text: pathVal ? `Read ${basename(pathVal)}` : "Read file", kind: "tool" };
+    return { text: pathVal ? `Read ${pathBasename(pathVal)}` : "Read file", kind: "tool" };
   }
   if (type === "fileChange" || type === "fileEdit" || type === "fileWrite") {
-    return { text: pathVal ? `Edit ${basename(pathVal)}` : "Edit file", kind: "tool" };
+    return { text: pathVal ? `Edit ${pathBasename(pathVal)}` : "Edit file", kind: "tool" };
   }
   if (type === "imageView") {
-    return { text: pathVal ? `View ${basename(pathVal)}` : "View image", kind: "tool" };
+    return { text: pathVal ? `View ${pathBasename(pathVal)}` : "View image", kind: "tool" };
   }
   if (type === "commandExecution") {
     const cmd = nonEmpty(item.command);
@@ -163,8 +169,7 @@ function escapeRegExp(s: string): string {
 }
 
 function ensureMentionPrefix(text: string, targetName: string): string {
-  const re = new RegExp(`(?<![\\p{L}\\p{N}_@-])@${escapeRegExp(targetName)}(?![\\p{L}\\p{N}_-])`, "u");
-  return re.test(text) ? text : `@${targetName} ${text}`;
+  return swarmMentionPattern(targetName).test(text) ? text : `@${targetName} ${text}`;
 }
 
 function readTurnRequestText(data: Record<string, unknown> | null | undefined): string | null {
@@ -195,6 +200,7 @@ export function mapBbThreadToMember(
   let toolCalls = 0;
   let steps = 0;
   let inputTokens = 0;
+  let contextUsedTokens = 0;
   let outputTokens = 0;
   let lastActiveAtMs: number | null =
     typeof thread.updatedAt === "number" && Number.isFinite(thread.updatedAt) ? thread.updatedAt : null;
@@ -206,10 +212,17 @@ export function mapBbThreadToMember(
     if (typeof ev.createdAt === "number" && Number.isFinite(ev.createdAt)) {
       lastActiveAtMs = lastActiveAtMs === null ? ev.createdAt : Math.max(lastActiveAtMs, ev.createdAt);
     }
+    if (ev.type === "turn/completed") {
+      openItems.clear();
+      lastStartedItem = null;
+      continue;
+    }
     const data = ev.data ?? null;
     if (!data) continue;
 
     if (ev.type === "client/turn/requested") {
+      openItems.clear();
+      lastStartedItem = null;
       steps += 1;
       const exec = data.execution as Record<string, unknown> | undefined;
       const m = nonEmpty(exec?.model);
@@ -256,13 +269,15 @@ export function mapBbThreadToMember(
       continue;
     }
 
-    if (ev.type === "thread/contextWindowUsage/updated" && inputTokens === 0) {
+    if (ev.type === "thread/contextWindowUsage/updated") {
       const cwu = data.contextWindowUsage as Record<string, unknown> | undefined;
       if (typeof cwu?.usedTokens === "number" && Number.isFinite(cwu.usedTokens)) {
-        inputTokens = Math.max(inputTokens, Math.round(cwu.usedTokens));
+        contextUsedTokens = Math.max(contextUsedTokens, Math.round(cwu.usedTokens));
       }
     }
   }
+
+  const effectiveInputTokens = inputTokens > 0 ? inputTokens : contextUsedTokens;
 
   const archived = typeof thread.archivedAt === "number" && Number.isFinite(thread.archivedAt);
   const status = (thread.status ?? "idle").toLowerCase();
@@ -310,7 +325,7 @@ export function mapBbThreadToMember(
     turnEnded: !isWorking,
     lastError: hasError ? (failureMsg ?? "Thread error") : null,
     toolCalls: toolCalls > 0 ? toolCalls : null,
-    inputTokens: inputTokens > 0 ? inputTokens : null,
+    inputTokens: effectiveInputTokens > 0 ? effectiveInputTokens : null,
     outputTokens: outputTokens > 0 ? outputTokens : null,
     lastActiveAtMs,
     kind: "bb-thread",
@@ -326,7 +341,8 @@ export function extractBbThreadBoardMessages(
   senderNameByThreadId: ReadonlyMap<string, string>,
   baseSeq = 0,
 ): SwarmMessage[] {
-  const raw: Array<Omit<SwarmMessage, "seq"> & { sortMs: number }> = [];
+  const raw: Array<Omit<SwarmMessage, "seq"> & { sortMs: number; orderIdx: number }> = [];
+  let nextOrderIdx = 0;
 
   for (const entry of entries) {
     const sorted = [...entry.events].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
@@ -342,16 +358,26 @@ export function extractBbThreadBoardMessages(
         kind: null,
         channel: "subthread",
         sortMs: pendingReply.ms,
+        orderIdx: nextOrderIdx++,
       });
       pendingReply = null;
     };
 
     for (const ev of sorted) {
       const ms = typeof ev.createdAt === "number" && Number.isFinite(ev.createdAt) ? ev.createdAt : 0;
+      if (ev.type === "turn/completed") {
+        flushReply();
+        continue;
+      }
       const data = ev.data ?? null;
       if (!data) continue;
 
       if (ev.type === "client/turn/requested") {
+        // Skip internal BB system delivery turns (background task wakeup, child notifications, directory updates)
+        // so they never masquerade as coordinator task briefs or split the active subthread ticket.
+        if (nonEmpty(data.systemMessageKind) !== null) {
+          continue;
+        }
         flushReply();
         const reqText = readTurnRequestText(data);
         if (!reqText) continue;
@@ -365,6 +391,7 @@ export function extractBbThreadBoardMessages(
           kind: "brief",
           channel: "subthread",
           sortMs: ms,
+          orderIdx: nextOrderIdx++,
         });
         continue;
       }
@@ -379,15 +406,11 @@ export function extractBbThreadBoardMessages(
         }
         continue;
       }
-
-      if (ev.type === "turn/completed") {
-        flushReply();
-      }
     }
     flushReply();
   }
 
-  raw.sort((a, b) => a.sortMs - b.sortMs);
+  raw.sort((a, b) => a.sortMs - b.sortMs || a.orderIdx - b.orderIdx);
   return raw.map((item, idx) => ({
     seq: baseSeq + idx + 1,
     agent: item.agent,
@@ -398,8 +421,6 @@ export function extractBbThreadBoardMessages(
     channel: item.channel,
   }));
 }
-
-const COORD_MENTION_RE = /(?<![\p{L}\p{N}_@-])@coordinator(?![\p{L}\p{N}_-])/giu;
 
 export function mergeSwarmAndBbSubthreads(
   nativeSnap: SwarmBoardSnapshot,
@@ -495,21 +516,38 @@ export function mergeSwarmAndBbSubthreads(
     kind: m.kind ?? "swarm",
   }));
 
+  const mentionMap = new Map<string, string>();
+  if (hubName) mentionMap.set("coordinator", hubName);
+  for (const [oldName, newName] of subRenames) {
+    mentionMap.set(oldName.toLowerCase(), newName);
+  }
+  const mentionKeys = [...mentionMap.keys()].sort((a, b) => b.length - a.length);
+  const mentionRewriteRe =
+    mentionKeys.length > 0
+      ? new RegExp(
+          `(?<![\\p{L}\\p{N}_@-])@(${mentionKeys.map(escapeRegExp).join("|")})(?![\\p{L}\\p{N}_-])`,
+          "giu",
+        )
+      : null;
+
   const bbMsgs = bbSnap.messages.map((m) => {
-    const renamedAuthor =
-      hubName && m.agent.toLowerCase() === "coordinator"
-        ? hubName
-        : (subRenames.get(m.agent) ?? m.agent);
-    let text = hubName ? m.text.replace(COORD_MENTION_RE, `@${hubName}`) : m.text;
-    for (const [oldName, newName] of subRenames) {
-      const re = new RegExp(`(?<![\\p{L}\\p{N}_@-])@${escapeRegExp(oldName)}(?![\\p{L}\\p{N}_-])`, "gu");
-      text = text.replace(re, `@${newName}`);
-    }
+    const renamedAuthor = mentionMap.get(m.agent.toLowerCase()) ?? m.agent;
+    const text = mentionRewriteRe
+      ? m.text.replace(mentionRewriteRe, (full, matched: string) => {
+          const replacement = mentionMap.get(matched.toLowerCase());
+          return replacement ? `@${replacement}` : full;
+        })
+      : m.text;
     return { ...m, agent: renamedAuthor, text };
   });
 
   const mergedMessages = [...nativeSnap.messages, ...bbMsgs]
-    .sort((a, b) => (a.timeMs ?? 0) - (b.timeMs ?? 0) || a.seq - b.seq)
+    .sort(
+      (a, b) =>
+        (a.timeMs ?? 0) - (b.timeMs ?? 0) ||
+        (a.channel ?? "").localeCompare(b.channel ?? "") ||
+        a.seq - b.seq,
+    )
     .map((m, idx) => ({ ...m, seq: idx + 1 }));
 
   return {
@@ -520,6 +558,7 @@ export function mergeSwarmAndBbSubthreads(
     members: [...nativeMembers, ...(bbHubMember ? [bbHubMember] : []), ...bbSubMembers],
     messages: mergedMessages,
     totalMessages: Math.max(nativeSnap.totalMessages + bbMsgs.length, mergedMessages.length),
+    truncated: Boolean(nativeSnap.truncated || bbSnap.truncated),
     generatedAtMs: Math.max(nativeSnap.generatedAtMs ?? 0, bbSnap.generatedAtMs ?? 0) || Date.now(),
   };
 }

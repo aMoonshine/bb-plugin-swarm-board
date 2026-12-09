@@ -1,4 +1,9 @@
 import { useEffect, useState } from "react";
+import {
+  loadHiveVisualSettings,
+  saveHiveVisualSettings,
+  type HiveVisualSettings,
+} from "./hive-skins.ts";
 import type {
   SwarmBoardSnapshot,
   SwarmMember,
@@ -66,7 +71,9 @@ export function deriveSummaryFromSnapshot(
       hasLiveSwarmWorker ||
       hasWorkingSubthread ||
       workingCount > 0 ||
-      (!hasAnySwarmWorker && subthreadCount === 0 && snap.members.length > 0),
+      (!hasAnySwarmWorker &&
+        subthreadCount === 0 &&
+        snap.members.some((m) => !m.killed && m.phase.toLowerCase() !== "killed")),
     workingCount,
     waitingCount,
     totalMembers: snap.members.length,
@@ -80,6 +87,7 @@ export function deriveSummaryFromSnapshot(
 
 const SWARM_DOCKED_STORAGE_KEY = "swarm-board:docked:v1";
 const SWARM_DISABLED_STORAGE_KEY = "swarm-board:disabled:v1";
+const SWARM_CALM_STORAGE_KEY = "swarm-board:calm-mode:v1";
 const BB_SECONDARY_PANEL_WIDTH_KEY = "bb.thread.secondaryPanel.widthPercent";
 const BB_SECONDARY_PANEL_WIDTH_PREFIX = "bb.thread.secondaryPanel.widthPercent-";
 const MIN_SYNC_PANEL_WIDTH_PCT = 15;
@@ -138,6 +146,55 @@ function persistDocked(value: boolean): void {
   }
 }
 
+function getSafeLocalStorage(): Storage | null {
+  try {
+    if (typeof window === "undefined") {
+      const desc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+      if (!desc || !("value" in desc) || !desc.value) return null;
+      const storage = desc.value as Storage;
+      return typeof storage.getItem === "function" &&
+        typeof storage.setItem === "function" &&
+        typeof storage.removeItem === "function"
+        ? storage
+        : null;
+    }
+    const storage = window.localStorage;
+    if (
+      !storage ||
+      typeof storage.getItem !== "function" ||
+      typeof storage.setItem !== "function" ||
+      typeof storage.removeItem !== "function"
+    ) {
+      return null;
+    }
+    return storage;
+  } catch {
+    return null;
+  }
+}
+
+function readInitialCalmMode(): boolean {
+  try {
+    const storage = getSafeLocalStorage();
+    if (storage) return storage.getItem(SWARM_CALM_STORAGE_KEY) === "1";
+  } catch {
+    // Ignore storage access restrictions.
+  }
+  return false;
+}
+
+function persistCalmMode(value: boolean): void {
+  try {
+    const storage = getSafeLocalStorage();
+    if (storage) {
+      if (value) storage.setItem(SWARM_CALM_STORAGE_KEY, "1");
+      else storage.removeItem(SWARM_CALM_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage access restrictions.
+  }
+}
+
 const SNAPSHOT_SUMMARY_GRACE_MS = 10_000;
 const LOCAL_CREATED_TS_RE = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/;
 
@@ -172,6 +229,8 @@ let pinnedSwarmThreadId: string | null = null;
 let lastVisitedHostThreadId: string | null = null;
 let swarmDisabled: boolean = readInitialDisabled();
 let swarmDocked: boolean = !swarmDisabled && readInitialDocked();
+let swarmCalmMode: boolean = readInitialCalmMode();
+let hiveVisualSettingsState: HiveVisualSettings = loadHiveVisualSettings();
 
 function emit(): void {
   for (const fn of listeners) fn();
@@ -210,26 +269,41 @@ export function upsertSwarmSummaries(items: readonly SwarmThreadSummary[]): void
   const now = Date.now();
   let changed = false;
   for (const item of items) {
-    const prev = summariesMap.get(item.threadId);
+    const canonicalId =
+      item.exists && item.rootThreadId && item.rootThreadId !== item.threadId
+        ? item.rootThreadId
+        : item.threadId;
+    if (canonicalId !== item.threadId) {
+      if (parentByThreadId.get(item.threadId) !== canonicalId) {
+        parentByThreadId.set(item.threadId, canonicalId);
+        changed = true;
+      }
+      if (summariesMap.delete(item.threadId)) {
+        changed = true;
+      }
+    }
+
+    const prev = summariesMap.get(canonicalId);
     // Transient 4.5s summary probe errors must never erase an already-known swarm.
     if (prev?.exists && !item.exists) {
       continue;
     }
     // Avoid overwriting fresh detailed snapshot telemetry while the live board poll is active.
-    const snapAt = snapshotUpdatedAtMap.get(item.threadId);
+    const snapAt = snapshotUpdatedAtMap.get(canonicalId);
     if (prev?.exists && snapAt !== undefined && now - snapAt < SNAPSHOT_SUMMARY_GRACE_MS) {
       continue;
     }
     const next: SwarmThreadSummary = {
       ...item,
+      threadId: canonicalId,
       createdAt: item.createdAt ?? prev?.createdAt ?? null,
     };
     if (summaryChanged(prev, next)) {
-      summariesMap.set(item.threadId, next);
+      summariesMap.set(canonicalId, next);
       changed = true;
     }
     if (next.exists && !lastActiveSwarmThreadId) {
-      lastActiveSwarmThreadId = item.threadId;
+      lastActiveSwarmThreadId = canonicalId;
       changed = true;
     }
   }
@@ -237,24 +311,44 @@ export function upsertSwarmSummaries(items: readonly SwarmThreadSummary[]): void
 }
 
 export function recordSwarmSnapshot(threadId: string, snap: SwarmBoardSnapshot): void {
-  if (snap.exists) {
-    snapshotsMap.set(threadId, snap);
-    snapshotUpdatedAtMap.set(threadId, Date.now());
-  } else {
-    snapshotsMap.delete(threadId);
+  const canonicalId =
+    snap.exists && snap.rootThreadId && snap.rootThreadId !== threadId
+      ? snap.rootThreadId
+      : threadId;
+  let changed = false;
+
+  if (canonicalId !== threadId) {
+    if (parentByThreadId.get(threadId) !== canonicalId) {
+      parentByThreadId.set(threadId, canonicalId);
+      changed = true;
+    }
+    if (summariesMap.delete(threadId)) changed = true;
+    if (snapshotsMap.delete(threadId)) changed = true;
     snapshotUpdatedAtMap.delete(threadId);
   }
-  const rawSummary = deriveSummaryFromSnapshot(threadId, snap);
-  const prev = summariesMap.get(threadId);
+
+  if (snap.exists) {
+    snapshotsMap.set(canonicalId, snap);
+    snapshotUpdatedAtMap.set(canonicalId, Date.now());
+  } else {
+    snapshotsMap.delete(canonicalId);
+    snapshotUpdatedAtMap.delete(canonicalId);
+  }
+  const rawSummary = deriveSummaryFromSnapshot(canonicalId, snap);
+  const prev = summariesMap.get(canonicalId);
   const summary: SwarmThreadSummary = {
     ...rawSummary,
     createdAt: rawSummary.createdAt ?? prev?.createdAt ?? null,
   };
-  let changed = summaryChanged(prev, summary);
-  summariesMap.set(threadId, summary);
-  if (summary.exists && lastVisitedHostThreadId === threadId && pinnedSwarmThreadId === null) {
-    if (lastActiveSwarmThreadId !== threadId) {
-      lastActiveSwarmThreadId = threadId;
+  if (summaryChanged(prev, summary)) changed = true;
+  summariesMap.set(canonicalId, summary);
+  if (
+    summary.exists &&
+    (lastVisitedHostThreadId === threadId || lastVisitedHostThreadId === canonicalId) &&
+    pinnedSwarmThreadId === null
+  ) {
+    if (lastActiveSwarmThreadId !== canonicalId) {
+      lastActiveSwarmThreadId = canonicalId;
       changed = true;
     }
   }
@@ -262,7 +356,61 @@ export function recordSwarmSnapshot(threadId: string, snap: SwarmBoardSnapshot):
 }
 
 export function getCachedSwarmSnapshot(threadId: string): SwarmBoardSnapshot | undefined {
-  return snapshotsMap.get(threadId);
+  const direct = snapshotsMap.get(threadId);
+  if (direct) return direct;
+  const resolved = findAncestorSwarmId(threadId);
+  return resolved ? snapshotsMap.get(resolved) : undefined;
+}
+
+export function isSwarmCalmMode(): boolean {
+  return swarmCalmMode;
+}
+
+export function setSwarmCalmMode(next: boolean): void {
+  const normalized = Boolean(next);
+  persistCalmMode(normalized);
+  if (swarmCalmMode === normalized) return;
+  swarmCalmMode = normalized;
+  emit();
+}
+
+export function reloadSwarmCalmModeFromStorage(): boolean {
+  const next = readInitialCalmMode();
+  if (next !== swarmCalmMode) {
+    swarmCalmMode = next;
+    emit();
+  }
+  return swarmCalmMode;
+}
+
+export function useSwarmCalmMode(): boolean {
+  const [calm, setCalm] = useState(() => swarmCalmMode);
+  useEffect(() => {
+    const sync = () => setCalm(swarmCalmMode);
+    sync();
+    return subscribeSwarmStore(sync);
+  }, []);
+  return calm;
+}
+
+export function getHiveVisualSettingsState(): HiveVisualSettings {
+  return hiveVisualSettingsState;
+}
+
+export function setHiveVisualSettingsState(next: HiveVisualSettings): void {
+  saveHiveVisualSettings(next);
+  hiveVisualSettingsState = loadHiveVisualSettings();
+  emit();
+}
+
+export function useHiveVisualSettings(): HiveVisualSettings {
+  const [settings, setSettings] = useState<HiveVisualSettings>(() => hiveVisualSettingsState);
+  useEffect(() => {
+    const sync = () => setSettings(hiveVisualSettingsState);
+    sync();
+    return subscribeSwarmStore(sync);
+  }, []);
+  return settings;
 }
 
 export function isSwarmDisabled(): boolean {
@@ -487,6 +635,10 @@ function findAncestorSwarmId(threadId: string): string | null {
     cursor = parentByThreadId.get(cursor);
   }
   return null;
+}
+
+export function resolveOwnThreadSwarmId(threadId: string): string | null {
+  return findAncestorSwarmId(threadId);
 }
 
 export function getSwarmSummary(threadId: string): SwarmThreadSummary | undefined {

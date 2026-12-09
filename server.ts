@@ -9,16 +9,15 @@ import {
   type BbSubthreadEntry,
   type BbThreadEventLike,
   type BbThreadLike,
-} from "./bb-threads.js";
+} from "./bb-threads.ts";
 import {
   emptySwarmBoardSnapshot,
   swarmHostContract,
   swarmRpcContract,
   type SwarmBoardSnapshot,
-  type SwarmMember,
   type SwarmScreenshotData,
   type SwarmThreadSummary,
-} from "./swarm-contract.js";
+} from "./swarm-contract.ts";
 
 export { swarmRpcContract };
 
@@ -70,7 +69,10 @@ interface CachedThreadTarget {
 
 class BoundedCache<K, V> {
   private readonly map = new Map<K, V>();
-  constructor(private readonly maxSize: number) {}
+  private readonly maxSize: number;
+  constructor(maxSize: number) {
+    this.maxSize = maxSize;
+  }
 
   get(key: K): V | undefined {
     const val = this.map.get(key);
@@ -135,16 +137,67 @@ export default async function plugin(bb: BbPluginApi) {
   const subthreadSummaryCache = new BoundedCache<string, CachedSubthreadSummary>(MAX_THREAD_IDENTITY_CACHE);
   const archivedThreadCache = new BoundedCache<string, BbThreadLike>(MAX_THREAD_IDENTITY_CACHE);
   const childToRootCache = new BoundedCache<string, string>(MAX_THREAD_IDENTITY_CACHE);
-  let threadEventsRevision = 0;
+  const threadTargetRevisions = new BoundedCache<string, number>(MAX_THREAD_IDENTITY_CACHE);
+  let disposeGeneration = 0;
 
-  function invalidateThreadTarget(threadId: string): void {
-    threadEventsRevision += 1;
-    threadIdentityCache.delete(threadId);
-    subthreadEventsCache.delete(threadId);
-    subthreadSummaryCache.delete(threadId);
-    archivedThreadCache.delete(threadId);
-    const parentRoot = childToRootCache.get(threadId);
-    if (parentRoot) subthreadSummaryCache.delete(parentRoot);
+  function bumpTargetRevision(threadId: string): number {
+    const next = (threadTargetRevisions.get(threadId) ?? 0) + 1;
+    threadTargetRevisions.set(threadId, next);
+    return next;
+  }
+
+  function handleThreadLifecycleEvent(
+    thread: BbThreadLike,
+    options?: { dropIdentity?: boolean; extraParentId?: string | null },
+  ): void {
+    const affected = new Set<string>([thread.id]);
+    const cachedRoot = childToRootCache.get(thread.id);
+    if (cachedRoot) affected.add(cachedRoot);
+    if (thread.parentThreadId && thread.originKind !== "fork") {
+      affected.add(thread.parentThreadId);
+      const grandRoot = childToRootCache.get(thread.parentThreadId);
+      if (grandRoot) affected.add(grandRoot);
+    }
+    if (options?.extraParentId) {
+      affected.add(options.extraParentId);
+      const extraRoot = childToRootCache.get(options.extraParentId);
+      if (extraRoot) affected.add(extraRoot);
+    }
+
+    if (options?.dropIdentity) {
+      bumpTargetRevision(thread.id);
+      threadIdentityCache.delete(thread.id);
+    }
+    subthreadEventsCache.delete(thread.id);
+    archivedThreadCache.delete(thread.id);
+    for (const id of affected) {
+      subthreadSummaryCache.delete(id);
+    }
+    bb.rpc.experimental_invalidate([...affected].map((id) => `swarm:${id}`));
+  }
+
+  function filterFamilySubthreads(
+    rootId: string,
+    candidates: readonly (BbThreadLike | null)[],
+  ): BbThreadLike[] {
+    const byId = new Map<string, BbThreadLike>();
+    for (const t of candidates) {
+      if (t) byId.set(t.id, t);
+    }
+    return candidates.filter((t): t is BbThreadLike => {
+      if (!t || t.deletedAt || t.originKind === "fork") return false;
+      let cursorId = t.parentThreadId ?? null;
+      const visited = new Set<string>([t.id]);
+      while (cursorId && cursorId !== rootId) {
+        if (visited.has(cursorId)) return false;
+        visited.add(cursorId);
+        const parent = byId.get(cursorId);
+        if (!parent) break;
+        if (parent.deletedAt || parent.originKind === "fork") return false;
+        cursorId = parent.parentThreadId ?? null;
+      }
+      return true;
+    });
   }
 
   async function resolveThreadTarget(
@@ -154,7 +207,8 @@ export default async function plugin(bb: BbPluginApi) {
     const cached = threadIdentityCache.get(threadId);
     if (cached) return cached;
 
-    const revision = threadEventsRevision;
+    const gen = disposeGeneration;
+    const revision = threadTargetRevisions.get(threadId) ?? 0;
     let detail: unknown;
     try {
       detail = await bb.sdk.threads.get({ threadId, include: "environment", signal });
@@ -205,9 +259,11 @@ export default async function plugin(bb: BbPluginApi) {
       return null;
     }
 
-    if (!providerThreadId) return null;
+    if (!providerThreadId || signal.aborted) return null;
     const target = { providerThreadId, hostId };
-    if (revision === threadEventsRevision) threadIdentityCache.set(threadId, target);
+    if (gen === disposeGeneration && revision === (threadTargetRevisions.get(threadId) ?? 0)) {
+      threadIdentityCache.set(threadId, target);
+    }
     return target;
   }
 
@@ -250,18 +306,29 @@ export default async function plugin(bb: BbPluginApi) {
         signal,
       });
       const ancIds = ancRes.threads[0]?.ancestorIds ?? [];
-      for (let i = ancIds.length - 1; i >= 0; i -= 1) {
+      let bestRootId = threadId;
+      let bestRootThread: BbThreadLike | null = cur;
+      for (let i = 0; i < ancIds.length; i += 1) {
+        if (signal.aborted) break;
         const candidateId = ancIds[i]!;
         try {
           const ancRaw = await bb.sdk.threads.get({ threadId: candidateId, signal });
           const { thread: anc } = unwrapBbThreadDetail(ancRaw as BbThreadLike);
-          if (!anc.deletedAt) {
-            childToRootCache.set(threadId, candidateId);
-            return { rootId: candidateId, rootThread: anc };
+          if (anc.deletedAt) continue;
+          bestRootId = candidateId;
+          bestRootThread = anc;
+          // A forked thread begins its own independent family tree; do not climb past a fork boundary.
+          if (!anc.parentThreadId || anc.originKind === "fork") {
+            break;
           }
         } catch {
+          if (signal.aborted) break;
           /* try next ancestor */
         }
+      }
+      if (bestRootId !== threadId) {
+        if (!signal.aborted) childToRootCache.set(threadId, bestRootId);
+        return { rootId: bestRootId, rootThread: bestRootThread };
       }
       return { rootId: cur.parentThreadId, rootThread: null };
     } catch {
@@ -303,11 +370,14 @@ export default async function plugin(bb: BbPluginApi) {
         signal,
       })) as unknown as BbThreadEventLike[];
     } catch (err) {
-      bb.log.warn(
-        `readSubthreadEvents failed for ${thread.id}: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (!signal.aborted) {
+        bb.log.warn(
+          `readSubthreadEvents failed for ${thread.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
       return cached?.events ?? [];
     }
+    if (signal.aborted) return cached?.events ?? recent;
 
     const combined = [...recent];
     const seenSeq = new Set<number>();
@@ -324,7 +394,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
     };
 
-    if (!recent.some((ev) => ev.type === "client/turn/requested")) {
+    if (!signal.aborted && !recent.some((ev) => ev.type === "client/turn/requested")) {
       try {
         const requests = (await bb.sdk.threads.events.list({
           threadId: thread.id,
@@ -339,22 +409,36 @@ export default async function plugin(bb: BbPluginApi) {
       }
     }
 
-    if (recent.length >= 100) {
+    if (!signal.aborted && recent.length >= 100) {
       try {
-        const startedItems = (await bb.sdk.threads.events.list({
-          threadId: thread.id,
-          types: ["item/started"],
-          order: "desc",
-          limit: "100",
-          signal,
-        })) as unknown as BbThreadEventLike[];
-        appendUnique(startedItems);
+        const [startedItems, completedItems] = await Promise.all([
+          bb.sdk.threads.events
+            .list({
+              threadId: thread.id,
+              types: ["item/started"],
+              order: "desc",
+              limit: "100",
+              signal,
+            })
+            .catch(() => []),
+          bb.sdk.threads.events
+            .list({
+              threadId: thread.id,
+              types: ["item/completed", "turn/completed"],
+              order: "desc",
+              limit: "100",
+              signal,
+            })
+            .catch(() => []),
+        ]);
+        appendUnique(startedItems as unknown as BbThreadEventLike[]);
+        appendUnique(completedItems as unknown as BbThreadEventLike[]);
       } catch {
         /* keep primary events */
       }
     }
 
-    if (!recent.some((ev) => ev.type === "thread/tokenUsage/updated")) {
+    if (!signal.aborted && !recent.some((ev) => ev.type === "thread/tokenUsage/updated")) {
       try {
         const tokenUsage = (await bb.sdk.threads.events.list({
           threadId: thread.id,
@@ -370,6 +454,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
 
     if (
+      !signal.aborted &&
       !combined.some(
         (ev) => ev.type === "thread/tokenUsage/updated" || ev.type === "thread/contextWindowUsage/updated",
       )
@@ -389,7 +474,9 @@ export default async function plugin(bb: BbPluginApi) {
       }
     }
 
-    subthreadEventsCache.set(thread.id, { updatedAt, fetchedAtMs: now, events: combined });
+    if (!signal.aborted) {
+      subthreadEventsCache.set(thread.id, { updatedAt, fetchedAtMs: now, events: combined });
+    }
     return combined;
   }
 
@@ -444,7 +531,7 @@ export default async function plugin(bb: BbPluginApi) {
       try {
         const raw = await bb.sdk.threads.get({ threadId: cid, signal });
         const thread = unwrapBbThreadDetail(raw as BbThreadLike).thread;
-        if (typeof thread.archivedAt === "number" && Number.isFinite(thread.archivedAt)) {
+        if (!signal.aborted && typeof thread.archivedAt === "number" && Number.isFinite(thread.archivedAt)) {
           archivedThreadCache.set(cid, thread);
         }
         return thread;
@@ -453,19 +540,20 @@ export default async function plugin(bb: BbPluginApi) {
       }
     });
 
-    const subthreads = rawDetails
-      .filter((t): t is BbThreadLike => Boolean(t && !t.deletedAt && t.originKind !== "fork"))
-      .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id));
+    const subthreads = filterFamilySubthreads(rootId, rawDetails).sort(
+      (a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id),
+    );
     if (subthreads.length === 0) {
       return { ...emptySwarmBoardSnapshot(null), rootThreadId: rootId };
     }
 
-    const rootExec = await bb.sdk.threads
-      .defaultExecutionOptions({ threadId: rootId, signal })
-      .catch(() => null);
+    const [rootExec, rootEvents] = await Promise.all([
+      bb.sdk.threads.defaultExecutionOptions({ threadId: rootId, signal }).catch(() => null),
+      rootThread ? readSubthreadEvents(rootThread, signal) : Promise.resolve([]),
+    ]);
     const rootCoord = mapBbThreadToMember(
       { thread: rootThread ?? { id: rootId }, executionOptions: rootExec },
-      [],
+      rootEvents,
       "coordinator",
       true,
     );
@@ -484,12 +572,14 @@ export default async function plugin(bb: BbPluginApi) {
       return { sub, name };
     });
 
-    const entries: BbSubthreadEntry[] = [];
-    const subMembers: SwarmMember[] = await mapWithConcurrency(namedSubs, 6, async ({ sub, name }) => {
+    const subResults = await mapWithConcurrency(namedSubs, 6, async ({ sub, name }) => {
       const events = await readSubthreadEvents(sub, signal);
-      entries.push({ memberName: name, threadId: sub.id, events });
-      return mapBbThreadToMember(sub, events, name, false);
+      const entry: BbSubthreadEntry = { memberName: name, threadId: sub.id, events };
+      const member = mapBbThreadToMember(sub, events, name, false);
+      return { entry, member };
     });
+    const entries = subResults.map((r) => r.entry);
+    const subMembers = subResults.map((r) => r.member);
 
     const messages = extractBbThreadBoardMessages("coordinator", entries, senderNameById, 0);
     const title =
@@ -563,18 +653,34 @@ export default async function plugin(bb: BbPluginApi) {
     async getSwarmSummaries({ threadIds }, context): Promise<{ summaries: SwarmThreadSummary[] }> {
       const signal = context.experimental_signal;
       const uniqueIds = [...new Set(threadIds)].slice(0, 100);
+      if (uniqueIds.length === 0) return { summaries: [] };
       const override = currentSettings.appDataDirOverride.trim();
 
-      const descMap = new Map<string, string[]>();
+      const descMap = new Map<string, { orderedIds: string[]; liveSet: Set<string> }>();
       let descFailed = false;
       try {
-        const descRes = await bb.sdk.threads.experimental_listDescendants({
-          threadIds: uniqueIds,
-          includeArchived: true,
-          signal,
-        });
-        for (const row of descRes.threads) {
-          if (row.descendantIds.length > 0) descMap.set(row.threadId, row.descendantIds);
+        const [liveDescRes, allDescRes] = await Promise.all([
+          bb.sdk.threads.experimental_listDescendants({
+            threadIds: uniqueIds,
+            includeArchived: false,
+            signal,
+          }),
+          bb.sdk.threads.experimental_listDescendants({
+            threadIds: uniqueIds,
+            includeArchived: true,
+            signal,
+          }),
+        ]);
+        const liveByRoot = new Map<string, string[]>();
+        for (const row of liveDescRes.threads) {
+          liveByRoot.set(row.threadId, row.descendantIds);
+        }
+        for (const row of allDescRes.threads) {
+          if (row.descendantIds.length === 0) continue;
+          const liveIds = liveByRoot.get(row.threadId) ?? [];
+          const liveSet = new Set(liveIds);
+          const orderedIds = [...liveIds, ...row.descendantIds.filter((id) => !liveSet.has(id))];
+          descMap.set(row.threadId, { orderedIds, liveSet });
         }
       } catch {
         descFailed = true;
@@ -583,48 +689,69 @@ export default async function plugin(bb: BbPluginApi) {
 
       const resolveSubSummary = async (
         rootId: string,
-        descIds: readonly string[],
-      ): Promise<CachedSubthreadSummary | null> => {
-        const capped = descIds.slice(0, MAX_SUBTHREAD_DESCENDANTS);
-        const key = capped.join(",");
+        orderedIds: readonly string[],
+        liveSet: ReadonlySet<string>,
+      ): Promise<{ summary: CachedSubthreadSummary | null; failed: boolean }> => {
+        const capped = orderedIds.slice(0, MAX_SUBTHREAD_DESCENDANTS);
+        const key = `${capped.join(",")}|live:${[...liveSet].sort().join(",")}`;
         const now = Date.now();
         const cached = subthreadSummaryCache.get(rootId);
         if (cached && cached.descendantsKey === key && now - cached.fetchedAtMs < SUBTHREAD_SUMMARY_CACHE_TTL_MS) {
-          return cached;
+          return { summary: cached, failed: false };
         }
         try {
+          let childFetchFailed = false;
           const [rawRoot, rawChildren] = await Promise.all([
             bb.sdk.threads.get({ threadId: rootId, signal }).catch(() => null),
             mapWithConcurrency(capped, 8, async (cid) => {
+              if (!liveSet.has(cid)) {
+                const cachedArch = archivedThreadCache.get(cid);
+                if (cachedArch) return cachedArch;
+              }
               try {
                 const raw = await bb.sdk.threads.get({ threadId: cid, signal });
-                return unwrapBbThreadDetail(raw as BbThreadLike).thread;
+                const thread = unwrapBbThreadDetail(raw as BbThreadLike).thread;
+                if (!signal.aborted && typeof thread.archivedAt === "number" && Number.isFinite(thread.archivedAt)) {
+                  archivedThreadCache.set(cid, thread);
+                }
+                return thread;
               } catch {
+                childFetchFailed = true;
                 return null;
               }
             }),
           ]);
-          const validSubs = rawChildren.filter(
-            (t): t is BbThreadLike => Boolean(t && !t.deletedAt && t.originKind !== "fork"),
-          );
-          if (validSubs.length === 0) return null;
+          if (signal.aborted) {
+            return { summary: cached ?? null, failed: true };
+          }
+          const validSubs = filterFamilySubthreads(rootId, rawChildren);
+          if (validSubs.length === 0) {
+            return childFetchFailed
+              ? { summary: cached ?? null, failed: true }
+              : { summary: null, failed: false };
+          }
 
-          let workingCount = 0;
-          let waitingCount = 0;
+          let subWorkingCount = 0;
+          let subWaitingCount = 0;
           for (const sub of validSubs) {
             childToRootCache.set(sub.id, rootId);
-            if (typeof sub.archivedAt === "number") continue;
+            if (typeof sub.archivedAt === "number" && Number.isFinite(sub.archivedAt)) continue;
             const st = (sub.status ?? "idle").toLowerCase();
             const disp = (sub.runtime?.displayStatus ?? st).toLowerCase();
             if (st === "active" || st === "starting" || disp === "active" || disp === "starting") {
-              workingCount += 1;
+              subWorkingCount += 1;
             } else {
-              waitingCount += 1;
+              subWaitingCount += 1;
             }
           }
           const root = rawRoot ? unwrapBbThreadDetail(rawRoot as BbThreadLike).thread : null;
+          const rootArchived = typeof root?.archivedAt === "number" && Number.isFinite(root.archivedAt);
           const rootSt = (root?.status ?? "idle").toLowerCase();
-          const rootWorking = rootSt === "active" || rootSt === "starting";
+          const rootDisp = (root?.runtime?.displayStatus ?? rootSt).toLowerCase();
+          const rootWorking =
+            !rootArchived &&
+            (rootSt === "active" || rootSt === "starting" || rootDisp === "active" || rootDisp === "starting");
+          const rootWaiting = !rootArchived && !rootWorking;
           const title =
             (typeof root?.title === "string" && root.title.trim()) ||
             (typeof root?.titleFallback === "string" && root.titleFallback.trim()) ||
@@ -632,17 +759,19 @@ export default async function plugin(bb: BbPluginApi) {
           const summary: CachedSubthreadSummary = {
             descendantsKey: key,
             fetchedAtMs: now,
-            active: workingCount > 0 || rootWorking,
-            workingCount: workingCount + (rootWorking ? 1 : 0),
-            waitingCount,
+            active: subWorkingCount > 0 || rootWorking,
+            workingCount: subWorkingCount + (rootWorking ? 1 : 0),
+            waitingCount: subWaitingCount + (rootWaiting ? 1 : 0),
             subthreadCount: validSubs.length,
             title,
             createdAt: formatBbTimestamp(root?.createdAt),
           };
-          subthreadSummaryCache.set(rootId, summary);
-          return summary;
+          if (!signal.aborted && !childFetchFailed) {
+            subthreadSummaryCache.set(rootId, summary);
+          }
+          return { summary, failed: false };
         } catch {
-          return cached ?? null;
+          return { summary: cached ?? null, failed: true };
         }
       };
 
@@ -679,14 +808,18 @@ export default async function plugin(bb: BbPluginApi) {
             }
           }
 
-          const descIds = descMap.get(threadId);
-          if (!descIds || descIds.length === 0) {
-            if (!native.exists && (nativeFailed || descFailed)) return null;
+          const descEntry = descMap.get(threadId);
+          if (!descEntry || descEntry.orderedIds.length === 0) {
+            if (!native.exists && (nativeFailed || descFailed || signal.aborted)) return null;
             return native;
           }
-          const sub = await resolveSubSummary(threadId, descIds);
+          const { summary: sub, failed: subFailed } = await resolveSubSummary(
+            threadId,
+            descEntry.orderedIds,
+            descEntry.liveSet,
+          );
           if (!sub) {
-            if (!native.exists && nativeFailed) return null;
+            if (!native.exists && (nativeFailed || subFailed || signal.aborted)) return null;
             return native;
           }
 
@@ -706,9 +839,11 @@ export default async function plugin(bb: BbPluginApi) {
             };
           }
 
+          const nativeActiveInHybrid =
+            native.workingCount > 0 || (native.totalMembers > 1 && native.active);
           return {
             ...native,
-            active: native.active || sub.active,
+            active: nativeActiveInHybrid || sub.active,
             workingCount: native.workingCount + sub.workingCount,
             waitingCount: native.waitingCount + sub.waitingCount,
             totalMembers: native.totalMembers + sub.subthreadCount + (sub.subthreadCount > 0 ? 1 : 0),
@@ -727,6 +862,8 @@ export default async function plugin(bb: BbPluginApi) {
   bb.experimental_hooks.on("message.dispatch", (ctx) => {
     if (!currentSettings.interceptSlashCommand) return { action: "proceed" };
     if (ctx.initiator !== "user") return { action: "proceed" };
+    if (ctx.queuedMessages.length > 1) return { action: "proceed" };
+    if (ctx.input.blocks.some((b) => b.type !== "text")) return { action: "proceed" };
     if (!SLASH_BOARD_RE.test(ctx.input.text.trim())) return { action: "proceed" };
 
     bb.realtime.publish("swarm-open-request", { threadId: ctx.thread.id });
@@ -737,18 +874,36 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.events.on("experimental_thread.events", ({ thread }) => {
-    const parentRoot = childToRootCache.get(thread.id);
-    invalidateThreadTarget(thread.id);
-    const keys = parentRoot ? [`swarm:${thread.id}`, `swarm:${parentRoot}`] : [`swarm:${thread.id}`];
-    bb.rpc.experimental_invalidate(keys);
+    handleThreadLifecycleEvent(thread, { dropIdentity: true });
+  });
+
+  for (const eventName of [
+    "thread.created",
+    "thread.active",
+    "thread.idle",
+    "thread.failed",
+    "thread.archived",
+    "thread.unarchived",
+    "interaction.pending",
+  ] as const) {
+    bb.events.on(eventName, ({ thread }) => {
+      handleThreadLifecycleEvent(thread);
+    });
+  }
+
+  bb.events.on("experimental_thread.parentChanged", ({ thread, previousParentThreadId }) => {
+    childToRootCache.delete(thread.id);
+    handleThreadLifecycleEvent(thread, { extraParentId: previousParentThreadId });
   });
 
   bb.events.on("thread.deleted", ({ thread }) => {
-    invalidateThreadTarget(thread.id);
+    handleThreadLifecycleEvent(thread, { dropIdentity: true });
+    childToRootCache.delete(thread.id);
   });
 
   bb.onDispose(() => {
-    threadEventsRevision += 1;
+    disposeGeneration += 1;
+    threadTargetRevisions.clear();
     threadIdentityCache.clear();
     subthreadEventsCache.clear();
     subthreadSummaryCache.clear();

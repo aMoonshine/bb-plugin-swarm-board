@@ -2499,3 +2499,724 @@ test("HexSurfaceTexture renders strictly on empty ambient cells and server readS
     "Expected readSubthreadEvents to skip archived subthreads",
   );
 });
+
+
+import { pathToFileURL } from "node:url";
+import { DEFAULT_HIVE_VISUAL_SETTINGS } from "../hive-skins.ts";
+import serverPlugin from "../server.ts";
+import { resolveSwarmAppDataDir } from "../swarm-board.ts";
+import {
+  getHiveVisualSettingsState,
+  isSwarmCalmMode,
+  reloadSwarmCalmModeFromStorage,
+  resolveOwnThreadSwarmId,
+  setHiveVisualSettingsState,
+  setSwarmCalmMode,
+} from "../swarm-store.ts";
+
+test("sleeping bees animate both z letters in DOM without static canvas drawSleepZ and small bumblebees use sleep wings", () => {
+  const css = readFileSync(new URL("../bee-sprites.css", import.meta.url), "utf8");
+  const spritesSrc = readFileSync(new URL("../bee-sprites.tsx", import.meta.url), "utf8");
+
+  assert.equal(
+    /drawSleepZ/.test(spritesSrc),
+    false,
+    "Canvas bitmap must never bake a permanent static Z onto sleeping bees",
+  );
+  assert.match(spritesSrc, /<span className="bee-sleep"[^>]*>[\s\S]*?bee-zzz-1[\s\S]*?bee-zzz-2/);
+  assert.match(
+    css,
+    /\.swarm-hive-root\s+\.bee-zzz\s*\{[\s\S]*?animation:\s*swarm-zzz-float\s+calc\(2\.8s\s*\/\s*max\(0\.05,\s*var\(--hive-anim-speed,\s*1\)\)\)\s+ease-out\s+infinite\s+both;/,
+  );
+  assert.match(
+    css,
+    /\.swarm-hive-root\s+\.bee-zzz-1\s*\{[\s\S]*?calc\(\(var\(--bee-delay\)\s*-\s*0\.4s\)\s*\/\s*max\(0\.05,\s*var\(--hive-anim-speed,\s*1\)\)\)/,
+  );
+  assert.match(
+    css,
+    /\.swarm-hive-root\s+\.bee-zzz-2\s*\{[\s\S]*?calc\(\(var\(--bee-delay\)\s*-\s*1\.8s\)\s*\/\s*max\(0\.05,\s*var\(--hive-anim-speed,\s*1\)\)\)/,
+  );
+  assert.match(css, /\.swarm-hive-root\[data-anim-off="true"\]\s+\.bee-zzz-1\s*\{[\s\S]*?opacity:\s*0\.85;/);
+  assert.match(css, /\.swarm-hive-root\[data-anim-off="true"\]\s+\.bee-zzz-2\s*\{[\s\S]*?opacity:\s*0\.58;/);
+
+  // Small bumblebees (!isBig) must use unified sleep-aware backPal/frontPal instead of active BUMBLE_WING_BACK/FRONT
+  const bumbleFn = /function drawBumblebeeToCanvas\([\s\S]*?\r?\n\}/.exec(spritesSrc)?.[0] ?? "";
+  assert.ok(bumbleFn.length > 0);
+  assert.doesNotMatch(bumbleFn, /paintBumbleWing\([\s\S]*?BUMBLE_WING_(?:BACK|FRONT)/);
+});
+
+test("Calm mode and visual settings persist via localStorage and propagate to Map, Crew, and Selected Agent Card", () => {
+  const backing = new Map<string, string>();
+  const mockStorage: Storage = {
+    get length() {
+      return backing.size;
+    },
+    clear() {
+      backing.clear();
+    },
+    getItem(k) {
+      return backing.get(k) ?? null;
+    },
+    key(i) {
+      return [...backing.keys()][i] ?? null;
+    },
+    removeItem(k) {
+      backing.delete(k);
+    },
+    setItem(k, v) {
+      backing.set(k, v);
+    },
+  };
+
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    writable: true,
+    value: mockStorage,
+  });
+  try {
+    setSwarmCalmMode(false);
+    assert.equal(isSwarmCalmMode(), false);
+
+    setSwarmCalmMode(true);
+    assert.equal(isSwarmCalmMode(), true);
+    assert.equal(backing.get("swarm-board:calm-mode:v1"), "1");
+
+    // Simulate reload from external storage state
+    backing.delete("swarm-board:calm-mode:v1");
+    assert.equal(reloadSwarmCalmModeFromStorage(), false);
+    backing.set("swarm-board:calm-mode:v1", "1");
+    assert.equal(reloadSwarmCalmModeFromStorage(), true);
+
+    setHiveVisualSettingsState({
+      ...DEFAULT_HIVE_VISUAL_SETTINGS,
+      skinId: "cyber-amber",
+      animationIntensity: 0.5,
+      particleIntensity: 0,
+    });
+    assert.equal(getHiveVisualSettingsState().skinId, "cyber-amber");
+    assert.equal(getHiveVisualSettingsState().animationIntensity, 0.5);
+    assert.equal(getHiveVisualSettingsState().particleIntensity, 0);
+
+    setSwarmCalmMode(false);
+    setHiveVisualSettingsState(DEFAULT_HIVE_VISUAL_SETTINGS);
+  } finally {
+    if (prevDesc) Object.defineProperty(globalThis, "localStorage", prevDesc);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+
+  const hiveMapSrc = readFileSync(new URL("../hive-map.tsx", import.meta.url), "utf8");
+  const uiSrc = readFileSync(new URL("../ui-swarm-board.tsx", import.meta.url), "utf8");
+  const monitorSrc = readFileSync(new URL("../swarm-monitor.tsx", import.meta.url), "utf8");
+
+  assert.equal((hiveMapSrc.match(/=\s*useHiveRootVisualProps\(\)/g) ?? []).length, 2);
+  assert.equal((uiSrc.match(/=\s*useHiveRootVisualProps\(\)/g) ?? []).length, 1);
+  assert.equal((hiveMapSrc.match(/key=\{`(?:orb|trail|parcel)-/g) ?? []).length, 3);
+  assert.match(hiveMapSrc, /addEventListener\("wheel",\s*onWheel,\s*\{\s*passive:\s*false\s*\}\)/);
+  assert.match(monitorSrc, /if\s*\(disabled\)\s*\{\s*cleanupDecorations\(\);/);
+});
+
+test("buildBoardTickets pairs leading-mention multi-agent briefs, handles Unicode names, and resolves 0-reply superseded tickets", () => {
+  const members: SwarmMember[] = [
+    makeMember("coordinator", { turnEnded: false }),
+    makeMember("board-auditor", { turnEnded: false }),
+    makeMember("backend-auditor", { turnEnded: true }),
+    makeMember("пчела-1", { turnEnded: true }),
+    makeMember("monitor", { role: "monitor", turnEnded: true }),
+    {
+      ...makeMember("pub-x", { turnEnded: true }),
+      kind: "bb-thread",
+      bbThreadId: "thr_pub_x",
+    },
+  ];
+  const messages = [
+    {
+      seq: 1,
+      agent: "coordinator",
+      text: "@board-auditor Audit UI & report backend issues to @backend-auditor; never ping `@all` for status.",
+      time: null,
+      kind: "brief",
+      channel: null,
+    },
+    {
+      seq: 2,
+      agent: "board-auditor",
+      text: "@coordinator [done] UI audit complete; verified with @backend-auditor.",
+      time: null,
+      kind: null,
+      channel: null,
+    },
+    {
+      seq: 3,
+      agent: "coordinator",
+      text: "@board-auditor, @backend-auditor Sync on shared contract types.",
+      time: null,
+      kind: null,
+      channel: null,
+    },
+    {
+      seq: 4,
+      agent: "coordinator",
+      text: "@пчела-1 Проверь локализацию",
+      time: null,
+      kind: "brief",
+      channel: null,
+    },
+    {
+      seq: 5,
+      agent: "пчела-1",
+      text: "@coordinator [done] Готово",
+      time: null,
+      kind: null,
+      channel: null,
+    },
+    // Superseded 0-reply BB subthread Turn 1 followed by completed Turn 2
+    { seq: 6, agent: "coordinator", text: "@pub-x Draft thread", time: null, kind: "brief", channel: "subthread" },
+    { seq: 7, agent: "coordinator", text: "@pub-x Publish final thread", time: null, kind: "brief", channel: "subthread" },
+    { seq: 8, agent: "pub-x", text: "@coordinator Published!", time: null, kind: null, channel: "subthread" },
+    // Superseded 0-reply observer brief stays "note"
+    { seq: 9, agent: "coordinator", text: "@monitor Watch round 1", time: null, kind: "brief", channel: null },
+    { seq: 10, agent: "coordinator", text: "@monitor Watch round 2", time: null, kind: "brief", channel: null },
+  ];
+
+  const tickets = buildBoardTickets(messages, members);
+  const byName = new Map(members.map((m) => [m.name, m]));
+
+  const boardTicket = tickets.find((t) => t.firstSeq === 1)!;
+  assert.equal(boardTicket.targetAgent, "board-auditor");
+  assert.deepEqual(boardTicket.replies.map((r) => r.seq), [2]);
+  assert.equal(classifyBoardTicketStatus(boardTicket, byName), "done");
+
+  const multiBroadcast = tickets.find((t) => t.firstSeq === 3)!;
+  assert.equal(multiBroadcast.task, null);
+  assert.equal(classifyBoardTicketStatus(multiBroadcast, byName), "note");
+
+  const unicodeTicket = tickets.find((t) => t.firstSeq === 4)!;
+  assert.equal(unicodeTicket.targetAgent, "пчела-1");
+  assert.equal(classifyBoardTicketStatus(unicodeTicket, byName), "done");
+
+  const supersededZeroReply = tickets.find((t) => t.firstSeq === 6)!;
+  const activeFollowupDone = tickets.find((t) => t.firstSeq === 7)!;
+  assert.equal(supersededZeroReply.superseded, true);
+  assert.equal(supersededZeroReply.replies.length, 0);
+  assert.equal(classifyBoardTicketStatus(supersededZeroReply, byName), "done");
+  assert.equal(classifyBoardTicketStatus(activeFollowupDone, byName), "done");
+
+  const supersededMonitor = tickets.find((t) => t.firstSeq === 9)!;
+  assert.equal(supersededMonitor.superseded, true);
+  assert.equal(classifyBoardTicketStatus(supersededMonitor, byName), "note");
+});
+
+test("swarm-store canonicalizes child subthread snapshots/summaries onto rootThreadId and marks killed-only coordinator inactive", () => {
+  const rootId = "thr_canon_root";
+  const childId = "thr_canon_child";
+
+  upsertSwarmSummaries([
+    {
+      threadId: childId,
+      exists: true,
+      active: true,
+      workingCount: 1,
+      waitingCount: 1,
+      totalMembers: 2,
+      title: "Root Hive",
+      createdAt: "2026-12-09 10:00:00",
+      hasSubthreads: true,
+      subthreadCount: 1,
+      rootThreadId: rootId,
+    },
+  ]);
+
+  assert.equal(getAllKnownSwarms().some((s) => s.threadId === childId), false);
+  assert.equal(getAllKnownSwarms().some((s) => s.threadId === rootId), true);
+  assert.equal(resolveOwnThreadSwarmId(childId), rootId);
+
+  const rootSnap: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot(null),
+    exists: true,
+    title: "Root Hive Detailed",
+    rootThreadId: rootId,
+    hasSubthreads: true,
+    members: [
+      mapBbThreadToMember({ id: rootId, status: "idle", title: "Root Hive" }, [], "coordinator", true),
+      mapBbThreadToMember({ id: childId, status: "idle", title: "child-sub" }, [], "child-sub", false),
+    ],
+  };
+  recordSwarmSnapshot(childId, rootSnap);
+  assert.equal(getCachedSwarmSnapshot(childId)?.title, "Root Hive Detailed");
+  assert.equal(getCachedSwarmSnapshot(rootId)?.title, "Root Hive Detailed");
+
+  const deadCoordOnly: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot("conv-dead-coord"),
+    exists: true,
+    members: [makeMember("coordinator", { killed: true, phase: "KILLED", turnEnded: true })],
+  };
+  assert.equal(deriveSummaryFromSnapshot("thr_dead_coord", deadCoordOnly).active, false);
+  assert.equal(computeSwarmActiveSummary(deadCoordOnly.members, null, null).active, false);
+});
+
+
+test("swarm-board handles >128KB trailing JSONL lines, error/abort turn endings, killed member activity reset, and file:// markdown screenshots", () => {
+  const root = mkdtempSync(join(tmpdir(), "swarm-audit-backend-"));
+  try {
+    assert.equal(resolveSwarmAppDataDir({ appDataDir: "~/custom-agy", home: root }), join(root, "custom-agy"));
+
+    const convId = "39f3d431-154c-4e41-adb9-72f37fe5f737";
+    const giantWorkerId = "11111111-2222-4333-8444-666666666661";
+    const errorWorkerId = "11111111-2222-4333-8444-666666666662";
+    const killedWorkerId = "11111111-2222-4333-8444-666666666663";
+    const emptyToolsId = "11111111-2222-4333-8444-666666666664";
+    const swarmDir = join(root, "brain", convId, ".system_generated", "swarm");
+    mkdirSync(swarmDir, { recursive: true });
+
+    const writeLog = (id: string, lines: string[]) => {
+      const dir = join(root, "brain", id, ".system_generated", "logs");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "transcript.jsonl"), `${lines.join("\n")}\n`);
+    };
+
+    // 15 normal steps + 140 KB trailing RUNNING GENERIC step (> MAX_TRANSCRIPT_TAIL_BYTES = 128 KB)
+    const normalSteps = Array.from({ length: 14 }, (_, idx) =>
+      JSON.stringify({
+        step_index: idx,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-09T18:00:00Z",
+        input_tokens: 1000,
+        output_tokens: 100,
+        tool_calls: [{ name: "read_file", args: { Path: "Y:\\repo\\swarm-board.ts" } }],
+      }),
+    );
+    normalSteps.push(
+      JSON.stringify({
+        step_index: 14,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-09T18:01:00Z",
+        input_tokens: 25000,
+        output_tokens: 1800,
+        tool_calls: [{ name: "edit_file", args: { Path: "Y:\\repo\\server.ts" } }],
+      }),
+    );
+    normalSteps.push(
+      JSON.stringify({
+        step_index: 15,
+        type: "GENERIC",
+        status: "RUNNING",
+        created_at: "2026-12-09T18:01:02Z",
+        output: "x".repeat(140 * 1024),
+      }),
+    );
+    writeLog(giantWorkerId, normalSteps);
+
+    writeLog(errorWorkerId, [
+      JSON.stringify({
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-09T18:02:00Z",
+        tool_calls: [{ name: "run_command", args: { CommandLine: "npm test" } }],
+      }),
+      JSON.stringify({
+        step_index: 1,
+        type: "ERROR_MESSAGE",
+        created_at: "2026-12-09T18:02:03Z",
+        error: "Model quota exhausted",
+      }),
+    ]);
+
+    writeLog(killedWorkerId, [
+      JSON.stringify({
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "RUNNING",
+        created_at: "2026-12-09T18:00:00Z",
+        input_tokens: 42000,
+        output_tokens: 3100,
+        tool_calls: [{ name: "edit_file", args: { Path: "app.tsx" } }],
+      }),
+    ]);
+
+    writeLog(emptyToolsId, [
+      JSON.stringify({
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-09T18:03:00Z",
+        tool_calls: [],
+      }),
+    ]);
+
+    const dotDotShot = join(root, "brain", giantWorkerId, "..shot.png");
+    writeFileSync(dotDotShot, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const hugeShot = join(root, "brain", giantWorkerId, "huge.png");
+    writeFileSync(hugeShot, Buffer.alloc(4 * 1024 * 1024 + 16, 0xaa));
+
+    writeFileSync(join(swarmDir, "swarm.json"), JSON.stringify({ swarm_id: convId }));
+    writeFileSync(
+      join(swarmDir, "members.json"),
+      JSON.stringify({
+        title: "Backend Edge Audit",
+        members: {
+          coordinator: { role: "coordinator", phase: "RUNNING", killed: false, conversation_id: emptyToolsId },
+          "giant-worker": { role: "worker", phase: "RUNNING", killed: false, conversation_id: giantWorkerId },
+          "error-worker": { role: "worker", phase: "RUNNING", killed: false, conversation_id: errorWorkerId },
+          "killed-worker": { role: "worker", phase: "KILLED", killed: true, conversation_id: killedWorkerId },
+        },
+      }),
+    );
+    const shotFileUrl = pathToFileURL(dotDotShot).href;
+    writeFileSync(
+      join(swarmDir, "board.jsonl"),
+      JSON.stringify({
+        seq: 42,
+        agent: "giant-worker",
+        text: `Screenshot: [preview](${shotFileUrl}) | Double-dot filename via file URL`,
+        time: "2026-12-09 18:04:00",
+      }),
+    );
+
+    const snap = readSwarmBoard(convId, { appDataDir: root });
+    const coord = snap.members.find((m) => m.name === "coordinator")!;
+    const giant = snap.members.find((m) => m.name === "giant-worker")!;
+    const errored = snap.members.find((m) => m.name === "error-worker")!;
+    const killed = snap.members.find((m) => m.name === "killed-worker")!;
+
+    assert.equal(coord.toolCalls, 0, "Empty tool_calls: [] must count as 0 tool calls, never 1");
+
+    assert.equal(giant.turnEnded, false);
+    assert.equal(giant.steps, 16);
+    assert.equal(giant.activity, "Edit server.ts");
+    assert.equal(giant.inputTokens, 39000);
+
+    assert.equal(errored.turnEnded, true);
+    assert.equal(errored.lastError, "Model quota exhausted");
+
+    assert.equal(killed.turnEnded, true);
+    assert.equal(killed.activity, null);
+    assert.equal(killed.activityKind, null);
+    assert.equal(killed.inputTokens, 42000);
+
+    assert.equal(snap.screenshots.length, 1);
+    assert.equal(snap.screenshots[0]?.caption, "Double-dot filename via file URL");
+    const validShot = readSwarmScreenshot(`[preview](${shotFileUrl})`, { appDataDir: root });
+    assert.equal(validShot.found, true);
+
+    const oversized = readSwarmScreenshot(hugeShot, { appDataDir: root });
+    assert.equal(oversized.found, false);
+    assert.match(oversized.error ?? "", /size limit/i);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bb-threads tracks latest contextWindowUsage, resets open items on turn end, skips systemMessageKind, and avoids chained renames", () => {
+  const member = mapBbThreadToMember(
+    { id: "thr_cwu", providerId: "codex", status: "active", title: "reviewer" },
+    [
+      {
+        seq: 1,
+        type: "client/turn/requested",
+        createdAt: 1_000,
+        data: { input: [{ type: "text", text: "Turn 1" }] },
+      },
+      {
+        seq: 2,
+        type: "item/started",
+        createdAt: 1_100,
+        data: { item: { id: "it1", type: "fileRead", path: "Y:\\ProjectsAI\\server.ts" } },
+      },
+      {
+        seq: 3,
+        type: "thread/contextWindowUsage/updated",
+        createdAt: 1_200,
+        data: { contextWindowUsage: { usedTokens: 4_000 } },
+      },
+      { seq: 4, type: "turn/completed", createdAt: 1_300, data: { status: "completed" } },
+      {
+        seq: 5,
+        type: "client/turn/requested",
+        createdAt: 2_000,
+        data: { input: [{ type: "text", text: "Turn 2" }] },
+      },
+      {
+        seq: 6,
+        type: "thread/contextWindowUsage/updated",
+        createdAt: 2_100,
+        data: { contextWindowUsage: { usedTokens: 48_500 } },
+      },
+    ],
+    "reviewer",
+    false,
+  );
+  assert.equal(member.inputTokens, 48_500, "Must use latest/max contextWindowUsage instead of freezing on first event");
+  assert.equal(member.activity, "Thinking…", "turn/completed must clear stale item/started from earlier turn");
+  assert.equal(member.activityKind, "thinking");
+
+  const msgs = extractBbThreadBoardMessages(
+    "coordinator",
+    [
+      {
+        memberName: "reviewer",
+        threadId: "thr_cwu",
+        events: [
+          {
+            seq: 1,
+            type: "client/turn/requested",
+            createdAt: 1_000,
+            data: { senderThreadId: "thr_root", input: [{ type: "text", text: "@Reviewer audit diff" }] },
+          },
+          {
+            seq: 2,
+            type: "client/turn/requested",
+            createdAt: 1_500,
+            data: {
+              senderThreadId: "thr_root",
+              systemMessageKind: "child_thread_notification",
+              input: [{ type: "text", text: "[system wakeup]" }],
+            },
+          },
+          {
+            seq: 3,
+            type: "item/completed",
+            createdAt: 1_600,
+            data: { item: { id: "m1", type: "agentMessage", text: "@Coordinator Looks good" } },
+          },
+          { seq: 4, type: "turn/completed", createdAt: 1_601, data: { status: "completed" } },
+        ],
+      },
+    ],
+    new Map([["thr_root", "coordinator"]]),
+  );
+  assert.equal(msgs.length, 2, "Internal systemMessageKind turn requests must not emit fake briefs");
+  assert.equal(msgs[0]?.text, "@Reviewer audit diff", "Case-insensitive @Reviewer must not be prefixed twice");
+  assert.equal(msgs[1]?.text, "@Coordinator Looks good", "Case-insensitive @Coordinator must not be prefixed twice");
+
+  // Simultaneous single-pass hybrid rename: native has reviewer & reviewer-2; BB has reviewer (-> reviewer-3) & reviewer-2 (-> reviewer-2-2)
+  const nativeSnap: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot("39f3d431-154c-4e41-adb9-72f37fe5f737"),
+    exists: true,
+    truncated: true,
+    members: [makeMember("coordinator"), makeMember("reviewer"), makeMember("reviewer-2")],
+  };
+  const bbSnap: SwarmBoardSnapshot = {
+    ...emptySwarmBoardSnapshot(null),
+    exists: true,
+    rootThreadId: "thr_root",
+    members: [
+      mapBbThreadToMember({ id: "thr_root", status: "idle" }, [], "coordinator", true),
+      mapBbThreadToMember({ id: "thr_s1", status: "idle", title: "reviewer" }, [], "reviewer", false),
+      mapBbThreadToMember({ id: "thr_s2", status: "idle", title: "reviewer-2" }, [], "reviewer-2", false),
+    ],
+    messages: [
+      {
+        seq: 1,
+        agent: "coordinator",
+        text: "@reviewer sync with @reviewer-2",
+        time: null,
+        timeMs: 1000,
+        kind: "brief",
+        channel: "subthread",
+      },
+    ],
+  };
+  const merged = mergeSwarmAndBbSubthreads(nativeSnap, bbSnap);
+  assert.equal(merged.truncated, true);
+  assert.equal(merged.messages[0]?.text, "@reviewer-3 sync with @reviewer-2-2");
+});
+
+test("server.ts enforces fork boundaries, getSwarmSummaries parity, AbortSignal cache hygiene, lifecycle invalidation, and /swarm board guards", async () => {
+  type HandlerMap = Record<string, (...args: any[]) => any>;
+  let rpcHandlers: HandlerMap = {};
+  const eventListeners = new Map<string, Array<(payload: any) => void>>();
+  const hookListeners = new Map<string, (ctx: any) => any>();
+  const invalidatedKeys: string[][] = [];
+  const publishedRealtime: Array<{ channel: string; payload: any }> = [];
+
+  const threads = new Map<string, any>([
+    ["thr_root", { id: "thr_root", status: "idle", title: "Main Factory", createdAt: 1_000, updatedAt: 5_000 }],
+    ["thr_live_sub", { id: "thr_live_sub", parentThreadId: "thr_root", status: "active", title: "pub-x", createdAt: 2_000, updatedAt: 6_000 }],
+    ["thr_idle_sub", { id: "thr_idle_sub", parentThreadId: "thr_root", status: "idle", title: "pub-tg", createdAt: 3_000, updatedAt: 4_000 }],
+    ["thr_fork", { id: "thr_fork", parentThreadId: "thr_root", originKind: "fork", status: "idle", title: "Forked Root", createdAt: 3_500 }],
+    ["thr_fork_child", { id: "thr_fork_child", parentThreadId: "thr_fork", status: "active", title: "fork-worker", createdAt: 3_600, updatedAt: 7_000 }],
+  ]);
+
+  let eventListCalls = 0;
+  const mockBb: any = {
+    settings: {
+      define: () => ({
+        get: async () => ({ autoOpenSwarmBoard: true, interceptSlashCommand: true, appDataDirOverride: "" }),
+        onChange: () => {},
+      }),
+    },
+    hosts: {
+      experimental_client: () => ({
+        call: async () => ({
+          exists: false,
+          active: false,
+          workingCount: 0,
+          waitingCount: 0,
+          totalMembers: 0,
+          title: null,
+          createdAt: null,
+        }),
+      }),
+    },
+    sdk: {
+      threads: {
+        get: async ({ threadId }: { threadId: string }) => ({ thread: threads.get(threadId) }),
+        defaultExecutionOptions: async () => ({ model: "gpt-5.4" }),
+        context: async () => ({ usage: { usedTokens: 15_000 } }),
+        experimental_listAncestors: async ({ threadIds }: { threadIds: string[] }) => ({
+          threads: threadIds.map((id) => {
+            if (id === "thr_fork_child") return { threadId: id, ancestorIds: ["thr_fork", "thr_root"] };
+            if (id === "thr_live_sub") return { threadId: id, ancestorIds: ["thr_root"] };
+            return { threadId: id, ancestorIds: [] };
+          }),
+        }),
+        experimental_listDescendants: async ({ threadIds }: { threadIds: string[]; includeArchived?: boolean }) => ({
+          threads: threadIds.map((id) => {
+            if (id === "thr_root") {
+              return { threadId: id, descendantIds: ["thr_live_sub", "thr_idle_sub", "thr_fork", "thr_fork_child"] };
+            }
+            if (id === "thr_fork") {
+              return { threadId: id, descendantIds: ["thr_fork_child"] };
+            }
+            return { threadId: id, descendantIds: [] };
+          }),
+        }),
+        events: {
+          list: async ({ threadId, signal }: { threadId: string; signal?: AbortSignal }) => {
+            eventListCalls += 1;
+            if (signal?.aborted) throw new Error("Aborted");
+            return [
+              {
+                seq: 1,
+                type: "client/turn/requested",
+                createdAt: 2_500,
+                data: { senderThreadId: "thr_root", input: [{ type: "text", text: `Work for ${threadId}` }] },
+              },
+            ];
+          },
+        },
+      },
+      environments: { get: async () => null },
+    },
+    rpc: {
+      register: (_contract: unknown, handlers: HandlerMap) => {
+        rpcHandlers = handlers;
+      },
+      experimental_invalidate: (keys: string[]) => {
+        invalidatedKeys.push(keys);
+      },
+    },
+    experimental_hooks: {
+      on: (name: string, fn: (ctx: any) => any) => {
+        hookListeners.set(name, fn);
+      },
+    },
+    events: {
+      on: (name: string, fn: (payload: any) => void) => {
+        const arr = eventListeners.get(name) ?? [];
+        arr.push(fn);
+        eventListeners.set(name, arr);
+      },
+    },
+    realtime: {
+      publish: (channel: string, payload: any) => {
+        publishedRealtime.push({ channel, payload });
+      },
+    },
+    log: { warn: () => {}, debug: () => {} },
+    onDispose: () => {},
+  };
+
+  await serverPlugin(mockBb);
+
+  // 1. Empty threadIds short-circuits cleanly
+  const emptyRes = await rpcHandlers.getSwarmSummaries(
+    { threadIds: [] },
+    { experimental_signal: new AbortController().signal },
+  );
+  assert.deepEqual(emptyRes.summaries, []);
+
+  // 2. Aborted poll must not poison subthreadEventsCache
+  const abortedCtrl = new AbortController();
+  abortedCtrl.abort();
+  await rpcHandlers.getSwarmBoard(
+    { threadId: "thr_root" },
+    { experimental_signal: abortedCtrl.signal },
+  );
+  const callsAfterAbort = eventListCalls;
+
+  // 3. Fork boundary isolation & exact parity between getSwarmBoard and getSwarmSummaries
+  const okSignal = new AbortController().signal;
+  const rootBoard: SwarmBoardSnapshot = await rpcHandlers.getSwarmBoard(
+    { threadId: "thr_root" },
+    { experimental_signal: okSignal },
+  );
+  assert.ok(eventListCalls > callsAfterAbort, "Fresh poll after aborted call must fetch real events");
+  assert.deepEqual(
+    rootBoard.members.map((m) => m.name),
+    ["coordinator", "pub-x", "pub-tg"],
+    "Forked child and its descendants must never leak into parent hive",
+  );
+  assert.equal(rootBoard.members[1]?.inputTokens, 15_000, "threads.context usage fallback must populate inputTokens");
+
+  // Grandchild under fork resolves its family root at thr_fork (never climbing past fork into thr_root)
+  const forkBoard: SwarmBoardSnapshot = await rpcHandlers.getSwarmBoard(
+    { threadId: "thr_fork_child" },
+    { experimental_signal: okSignal },
+  );
+  assert.equal(forkBoard.rootThreadId, "thr_fork");
+  assert.deepEqual(
+    forkBoard.members.map((m) => m.name),
+    ["coordinator", "fork-worker"],
+  );
+
+  const sumRes = await rpcHandlers.getSwarmSummaries(
+    { threadIds: ["thr_root"] },
+    { experimental_signal: okSignal },
+  );
+  const serverSummary = sumRes.summaries[0]!;
+  const derivedSummary = deriveSummaryFromSnapshot("thr_root", rootBoard);
+  assert.equal(serverSummary.active, derivedSummary.active);
+  assert.equal(serverSummary.workingCount, derivedSummary.workingCount);
+  assert.equal(serverSummary.waitingCount, derivedSummary.waitingCount);
+  assert.equal(serverSummary.totalMembers, derivedSummary.totalMembers);
+  assert.equal(serverSummary.subthreadCount, derivedSummary.subthreadCount);
+
+  // 4. thread.created immediately invalidates both brand-new subthread and parentThreadId
+  invalidatedKeys.length = 0;
+  for (const fn of eventListeners.get("thread.created") ?? []) {
+    fn({ thread: { id: "thr_brand_new", parentThreadId: "thr_root", status: "starting" } });
+  }
+  assert.ok(invalidatedKeys.some((keys) => keys.includes("swarm:thr_brand_new") && keys.includes("swarm:thr_root")));
+
+  // 5. message.dispatch intercepts plain `/swarm board` but proceeds on attachments or multi-queued messages
+  const dispatchHook = hookListeners.get("message.dispatch")!;
+  const intercepted = dispatchHook({
+    initiator: "user",
+    queuedMessages: [{}],
+    input: { text: "/swarm board", blocks: [{ type: "text", text: "/swarm board" }] },
+    thread: { id: "thr_root" },
+  });
+  assert.equal(intercepted.action, "reject");
+  assert.equal(publishedRealtime.length, 1);
+
+  const withAttachment = dispatchHook({
+    initiator: "user",
+    queuedMessages: [{}],
+    input: { text: "/swarm board", blocks: [{ type: "text" }, { type: "image" }] },
+    thread: { id: "thr_root" },
+  });
+  assert.equal(withAttachment.action, "proceed");
+
+  const withBatchQueue = dispatchHook({
+    initiator: "user",
+    queuedMessages: [{}, {}],
+    input: { text: "/swarm board", blocks: [{ type: "text" }] },
+    thread: { id: "thr_root" },
+  });
+  assert.equal(withBatchQueue.action, "proceed");
+});

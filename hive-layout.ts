@@ -217,7 +217,7 @@ const HONEY_STAGE_LABELS: readonly string[] = [
   "Full golden comb",
 ];
 
-const MENTION_COUNT_RE = /(?<![\p{L}\p{N}_@-])@[a-z0-9][a-z0-9_-]*/giu;
+const MENTION_COUNT_RE = /(?<![\p{L}\p{N}_@-])@[\p{L}\p{N}][\p{L}\p{N}_-]*/giu;
 
 export function honeyLevelFromRatio(ratio: number): 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 {
   if (ratio < 0.04) return 0;
@@ -2100,9 +2100,14 @@ export interface BoardTicket {
   latestSeq: number;
   /** Lowest seq in this ticket. */
   firstSeq: number;
+  /** True when a newer ticket was subsequently opened for the same targetAgent. */
+  superseded?: boolean;
 }
 
 const BROADCAST_MENTION_RE = /(?<![\p{L}\p{N}_@-])@(?:all|everyone|here)\b/iu;
+const BROADCAST_TOKEN_RE = /^(?:all|everyone|here)$/i;
+const LEADING_MENTION_STEP_RE = /^@([\p{L}\p{N}][\p{L}\p{N}_-]*)(?![\p{L}\p{N}_-])/u;
+const CODE_SPAN_OR_FENCE_RE = /```[\s\S]*?```|`[^`\n]+`/g;
 
 /**
  * Groups linear board messages into ticket cards where each single-target task/brief
@@ -2132,84 +2137,109 @@ export function buildBoardTickets(
   }
   const coordNameList = [...coordNames].map((lower) => knownByLower.get(lower) ?? lower);
 
-  const extractWorkerTargets = (text: string, author: string): string[] => {
-    if (BROADCAST_MENTION_RE.test(text)) return [];
+  // Parse leading @mentions at the very start of the message (e.g. "@board-auditor ..." or "@a, @b ...").
+  // Leading mentions identify the intended addressee(s) unambiguously even when a brief's body
+  // references peer handoff agents or quotes `@all` inside instructions.
+  const extractLeadingTokens = (text: string): string[] => {
+    const tokens: string[] = [];
+    let rest = text.trimStart();
+    while (rest.startsWith("@")) {
+      const m = LEADING_MENTION_STEP_RE.exec(rest);
+      if (!m?.[1]) break;
+      tokens.push(m[1]);
+      rest = rest.slice(m[0].length);
+      const sep = /^[\s,]+/.exec(rest);
+      if (!sep) break;
+      rest = rest.slice(sep[0].length);
+    }
+    return tokens;
+  };
+
+  const resolveSingleWorkerTarget = (text: string, author: string): string | null => {
+    const authorLower = author.toLowerCase();
+    const leading = extractLeadingTokens(text);
+    if (leading.length > 0) {
+      if (leading.some((tok) => BROADCAST_TOKEN_RE.test(tok))) return null;
+      const leadingWorkers: string[] = [];
+      const seenLeading = new Set<string>();
+      for (const tok of leading) {
+        const lower = tok.toLowerCase();
+        if (lower === authorLower || coordNames.has(lower)) continue;
+        const canonical = knownByLower.get(lower);
+        if (canonical && !seenLeading.has(lower)) {
+          seenLeading.add(lower);
+          leadingWorkers.push(canonical);
+        }
+      }
+      // Multiple leading mentions (e.g. "@a @b ..." or "@a, @coord ...") is multi-addressed, not a 1:1 ticket.
+      if (leading.length > 1) return null;
+      return leadingWorkers.length === 1 ? leadingWorkers[0]! : null;
+    }
+
+    // No leading mention: fall back to scanning non-code body text for a single unambiguous worker target.
+    const unquoted = text.replace(CODE_SPAN_OR_FENCE_RE, " ");
+    if (BROADCAST_MENTION_RE.test(unquoted)) return null;
     const found: string[] = [];
     const seen = new Set<string>();
-    const authorLower = author.toLowerCase();
     for (const name of allNames) {
       const lower = name.toLowerCase();
       if (lower === authorLower || coordNames.has(lower) || seen.has(lower)) continue;
-      if (swarmMentionPattern(name).test(text)) {
+      if (swarmMentionPattern(name).test(unquoted)) {
         seen.add(lower);
         found.push(name);
       }
     }
-    return found;
+    return found.length === 1 ? found[0]! : null;
   };
 
   const sorted = [...messages].sort((a, b) => a.seq - b.seq);
   const tickets: BoardTicket[] = [];
   const openByTarget = new Map<string, BoardTicket>();
 
+  const openTicket = (msg: SwarmMessage, target: string) => {
+    const key = target.toLowerCase();
+    const prev = openByTarget.get(key);
+    if (prev) prev.superseded = true;
+    const ticket: BoardTicket = {
+      id: `ticket-${msg.seq}-${target}`,
+      task: msg,
+      targetAgent: target,
+      replies: [],
+      firstSeq: msg.seq,
+      latestSeq: msg.seq,
+    };
+    tickets.push(ticket);
+    openByTarget.set(key, ticket);
+  };
+
   for (const msg of sorted) {
     const isCoord = coordNames.has(msg.agent.toLowerCase());
     const isDoneOrStall = isDoneStatusMessage(msg) || isStallStatusMessage(msg);
-    const workerTargets = extractWorkerTargets(msg.text, msg.agent);
+    const singleTarget = resolveSingleWorkerTarget(msg.text, msg.agent);
     const mentionsCoord =
       !isCoord && coordNameList.some((cName) => swarmMentionPattern(cName).test(msg.text));
     const isBrief = msg.kind === "brief";
 
     // 1. Explicit brief or single-target task assignment
-    if (isBrief && workerTargets.length === 1) {
-      const target = workerTargets[0]!;
-      const ticket: BoardTicket = {
-        id: `ticket-${msg.seq}-${target}`,
-        task: msg,
-        targetAgent: target,
-        replies: [],
-        firstSeq: msg.seq,
-        latestSeq: msg.seq,
-      };
-      tickets.push(ticket);
-      openByTarget.set(target.toLowerCase(), ticket);
+    if (isBrief && singleTarget !== null) {
+      openTicket(msg, singleTarget);
       continue;
     }
 
-    if (isCoord && !isDoneOrStall && workerTargets.length === 1) {
-      const target = workerTargets[0]!;
-      const existing = openByTarget.get(target.toLowerCase());
+    if (isCoord && !isDoneOrStall && singleTarget !== null) {
+      const existing = openByTarget.get(singleTarget.toLowerCase());
       // Open a new task ticket when target has no pending brief or already replied to the previous one
       if (!existing || existing.replies.length > 0) {
-        const ticket: BoardTicket = {
-          id: `ticket-${msg.seq}-${target}`,
-          task: msg,
-          targetAgent: target,
-          replies: [],
-          firstSeq: msg.seq,
-          latestSeq: msg.seq,
-        };
-        tickets.push(ticket);
-        openByTarget.set(target.toLowerCase(), ticket);
+        openTicket(msg, singleTarget);
         continue;
       }
     }
 
     // 2. Peer-to-peer single-target request (worker A asks worker B, not a [done] report back to coordinator)
-    if (!isCoord && !isDoneOrStall && !mentionsCoord && workerTargets.length === 1) {
-      const target = workerTargets[0]!;
-      const existingTarget = openByTarget.get(target.toLowerCase());
+    if (!isCoord && !isDoneOrStall && !mentionsCoord && singleTarget !== null) {
+      const existingTarget = openByTarget.get(singleTarget.toLowerCase());
       if (!existingTarget || existingTarget.replies.length > 0) {
-        const ticket: BoardTicket = {
-          id: `ticket-${msg.seq}-${target}`,
-          task: msg,
-          targetAgent: target,
-          replies: [],
-          firstSeq: msg.seq,
-          latestSeq: msg.seq,
-        };
-        tickets.push(ticket);
-        openByTarget.set(target.toLowerCase(), ticket);
+        openTicket(msg, singleTarget);
         continue;
       }
     }
@@ -2257,6 +2287,9 @@ export function classifyBoardTicketStatus(
     (ticket.targetAgent !== null && ROLE_OBSERVER_RE.test(ticket.targetAgent)) ||
     target?.role === "monitor" ||
     target?.role === "narrator";
+  if (ticket.superseded) {
+    return isTargetObserver && ticket.replies.length === 0 ? "note" : "done";
+  }
   if (target) {
     const st = resolveBeeState(target);
     if (st === "stopped") return "done";

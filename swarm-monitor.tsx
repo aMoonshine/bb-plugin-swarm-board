@@ -217,6 +217,7 @@ export function SwarmGlobalMonitor() {
   }, [focusedThreadId]);
 
   useEffect(() => {
+    if (disabled) return;
     let draggingDivider = false;
     let clearTimer: number | null = null;
 
@@ -267,7 +268,7 @@ export function SwarmGlobalMonitor() {
       window.removeEventListener("dblclick", onDblClick, true);
       if (clearTimer !== null) window.clearTimeout(clearTimer);
     };
-  }, []);
+  }, [disabled]);
 
   const probeIds = useMemo(() => {
     const ids = new Set<string>();
@@ -290,13 +291,14 @@ export function SwarmGlobalMonitor() {
     if (disabled) return;
     let active = true;
     const runProbe = () => {
-      if (isSwarmDisabled()) return;
+      if (!active || isSwarmDisabled()) return;
+      if (typeof document !== "undefined" && document.hidden) return;
       const ids = probeIdsRef.current;
       if (ids.length === 0) return;
       rpc
         .call("getSwarmSummaries", { threadIds: ids })
         .then((res) => {
-          if (!active) return;
+          if (!active || isSwarmDisabled()) return;
           if (Array.isArray(res?.summaries)) {
             upsertSwarmSummaries(res.summaries);
           }
@@ -308,13 +310,38 @@ export function SwarmGlobalMonitor() {
 
     runProbe();
     const timer = window.setInterval(runProbe, SUMMARY_POLL_MS);
+    const onVisibility = () => {
+      if (!document.hidden) runProbe();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       active = false;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [disabled, rpc, probeIdsKey]);
 
   useEffect(() => {
+    const cleanupDecorations = () => {
+      document.querySelectorAll(`.${SVG_CLASS}`).forEach((el) => el.remove());
+      document.querySelectorAll(`.${BTN_CLASS}`).forEach((el) => {
+        el.classList.remove(BTN_CLASS, ACTIVE_CLASS, IDLE_CLASS);
+      });
+      document.querySelectorAll(`.${FOOTER_BTN_CLASS}`).forEach((el) => {
+        el.classList.remove(FOOTER_BTN_CLASS, FOOTER_ACTIVE_CLASS);
+      });
+      document.querySelectorAll(`.${HIDDEN_CHILD_CLASS}`).forEach((el) => {
+        el.classList.remove(HIDDEN_CHILD_CLASS);
+      });
+    };
+
+    if (disabled) {
+      cleanupDecorations();
+      document.getElementById(STYLE_ID)?.remove();
+      paintRef.current = () => {};
+      return;
+    }
+
     let styleEl = document.getElementById(STYLE_ID) as HTMLStyleElement | null;
     if (!styleEl) {
       styleEl = document.createElement("style");
@@ -334,7 +361,10 @@ export function SwarmGlobalMonitor() {
         btn.classList.toggle(FOOTER_ACTIVE_CLASS, footerActive);
       }
 
-      if (isSwarmDisabled()) return;
+      if (isSwarmDisabled()) {
+        cleanupDecorations();
+        return;
+      }
 
       const headerButtons = Array.from(
         document.querySelectorAll<HTMLButtonElement>(
@@ -390,19 +420,10 @@ export function SwarmGlobalMonitor() {
       if (paintTimer !== null) window.clearTimeout(paintTimer);
       if (paintRaf !== null) window.cancelAnimationFrame(paintRaf);
       paintRef.current = () => {};
-      document.querySelectorAll(`.${SVG_CLASS}`).forEach((el) => el.remove());
-      document.querySelectorAll(`.${BTN_CLASS}`).forEach((el) => {
-        el.classList.remove(BTN_CLASS, ACTIVE_CLASS, IDLE_CLASS);
-      });
-      document.querySelectorAll(`.${FOOTER_BTN_CLASS}`).forEach((el) => {
-        el.classList.remove(FOOTER_BTN_CLASS, FOOTER_ACTIVE_CLASS);
-      });
-      document.querySelectorAll(`.${HIDDEN_CHILD_CLASS}`).forEach((el) => {
-        el.classList.remove(HIDDEN_CHILD_CLASS);
-      });
+      cleanupDecorations();
       document.getElementById(STYLE_ID)?.remove();
     };
-  }, []);
+  }, [disabled]);
 
   return null;
 }

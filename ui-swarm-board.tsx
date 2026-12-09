@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   Markdown,
   experimental_ProviderIcon,
@@ -38,6 +38,7 @@ import {
   notifyHostThreadChanged,
   recordSwarmSnapshot,
   resolveDisplayedSwarmThreadId,
+  resolveOwnThreadSwarmId,
   selectSwarmInPanel,
   useSwarmStoreTick,
 } from "./swarm-store.js";
@@ -65,6 +66,7 @@ import {
   HiveTeamSection,
   memberSpeciesAndProvider,
   resolveBeeState,
+  useHiveRootVisualProps,
 } from "./hive-map.js";
 
 const LIVE_POLL_MS = 1200;
@@ -76,13 +78,13 @@ function snapshotSignature(snap: SwarmBoardSnapshot | null): string {
   const mSig = snap.members
     .map(
       (m) =>
-        `${m.name}:${m.kind ?? ""}:${m.providerId ?? ""}:${m.phase}:${m.wakeMode ?? ""}:${m.killed ? 1 : 0}:${m.turnEnded === false ? "W" : m.turnEnded === true ? "T" : "?"}:${m.activityKind ?? ""}:${m.activity ?? ""}:${m.steps ?? 0}:${m.toolCalls ?? 0}:${m.inputTokens ?? 0}:${m.outputTokens ?? 0}:${m.lastActiveAtMs ?? 0}:${m.lastError ?? ""}`,
+        `${m.name}:${m.kind ?? ""}:${m.providerId ?? ""}:${m.model ?? ""}:${m.displayTitle ?? ""}:${m.phase}:${m.wakeMode ?? ""}:${m.killed ? 1 : 0}:${m.turnEnded === false ? "W" : m.turnEnded === true ? "T" : "?"}:${m.activityKind ?? ""}:${m.activity ?? ""}:${m.steps ?? 0}:${m.toolCalls ?? 0}:${m.inputTokens ?? 0}:${m.outputTokens ?? 0}:${m.lastActiveAtMs ?? 0}:${m.lastError ?? ""}`,
     )
     .join("|");
   const lastMsg = snap.messages[snap.messages.length - 1];
   const wsSig = (snap.workstreams ?? []).map((w) => `${w.id}:${w.state}`).join(",");
   const planSig = (snap.plan?.threads ?? []).map((t) => `${t.id}:${t.title}:${t.tasks.join(",")}`).join(";");
-  return `${snap.exists ? 1 : 0}|${snap.rootThreadId ?? ""}|${snap.hasNativeSwarm ? 1 : 0}|${snap.hasSubthreads ? 1 : 0}|${snap.title ?? ""}|${snap.headline ?? ""}|${snap.totalMessages}|${lastMsg?.seq ?? 0}|${snap.screenshots.length}|${snap.plan?.goalTitle ?? ""}|${snap.plan?.goalLine ?? ""}|${planSig}|${wsSig}|${mSig}`;
+  return `${snap.exists ? 1 : 0}|${snap.rootThreadId ?? ""}|${snap.hasNativeSwarm ? 1 : 0}|${snap.hasSubthreads ? 1 : 0}|${snap.title ?? ""}|${snap.headline ?? ""}|${snap.totalMessages}|${lastMsg?.seq ?? 0}:${lastMsg?.agent ?? ""}:${lastMsg?.text.length ?? 0}|${snap.screenshots.length}|${snap.plan?.goalTitle ?? ""}|${snap.plan?.goalLine ?? ""}|${planSig}|${wsSig}|${mSig}`;
 }
 
 export function SwarmGlyph({
@@ -127,6 +129,7 @@ function SwarmSwitcherBar({
   onSelect: (threadId: string) => void;
 }) {
   if (swarms.length === 0) return null;
+  const hostSwarmId = hostThreadId ? resolveOwnThreadSwarmId(hostThreadId) ?? hostThreadId : null;
   return (
     <div
       className="flex items-center gap-1.5 overflow-x-auto border-b border-border bg-card/40 px-3 py-1.5"
@@ -135,10 +138,11 @@ function SwarmSwitcherBar({
     >
       {swarms.map((item) => {
         const isSelected = item.threadId === selectedThreadId;
-        const isCurrentThread = hostThreadId !== null && item.threadId === hostThreadId;
+        const isCurrentThread = hostSwarmId !== null && item.threadId === hostSwarmId;
         const shortTitle = getThreadDisplayTitle(item.threadId, item.title);
         const swarmSubtitle =
           item.title?.trim() && item.title.trim() !== shortTitle ? ` (${item.title.trim()})` : "";
+        const idleLabel = item.hasSubthreads && item.waitingCount > 0 ? "ready" : "done";
         return (
           <button
             key={item.threadId}
@@ -146,7 +150,7 @@ function SwarmSwitcherBar({
             role="tab"
             aria-selected={isSelected}
             onClick={() => onSelect(item.threadId)}
-            title={`${shortTitle}${swarmSubtitle} · ${item.active ? `${item.workingCount} working, ${item.waitingCount} waiting` : item.hasSubthreads ? "ready" : "finished"} (${item.totalMembers} ${item.hasSubthreads ? "agents" : "bees"})`}
+            title={`${shortTitle}${swarmSubtitle} · ${item.active ? `${item.workingCount} working, ${item.waitingCount} waiting` : idleLabel === "ready" ? "ready" : "finished"} (${item.totalMembers} ${item.hasSubthreads ? "agents" : "bees"})`}
             className={`group inline-flex max-w-[190px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-all ${
               isSelected
                 ? item.active
@@ -174,7 +178,7 @@ function SwarmSwitcherBar({
                 {item.workingCount > 0 ? item.workingCount : item.waitingCount}
               </span>
             ) : (
-              <span className="shrink-0 text-[9.5px] text-muted-foreground/75">done</span>
+              <span className="shrink-0 text-[9.5px] text-muted-foreground/75">{idleLabel}</span>
             )}
             {isCurrentThread && (
               <span
@@ -516,7 +520,17 @@ function BoardTicketCard({
         role={canToggle ? "button" : undefined}
         tabIndex={canToggle ? 0 : undefined}
         aria-expanded={canToggle ? taskExpanded : undefined}
-        onClick={canToggle ? () => setTaskExpanded((prev) => !prev) : undefined}
+        onClick={
+          canToggle
+            ? (e) => {
+                if ((e.target as HTMLElement | null)?.closest("a")) return;
+                if (typeof window !== "undefined" && (window.getSelection()?.toString().length ?? 0) > 0) {
+                  return;
+                }
+                setTaskExpanded((prev) => !prev);
+              }
+            : undefined
+        }
         onKeyDown={
           canToggle
             ? (e) => {
@@ -610,7 +624,7 @@ function BoardTicketCard({
               />
             )}
             <span
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+              className={`relative h-1.5 w-1.5 shrink-0 rounded-full ${
                 targetHasErr
                   ? "bg-red-500"
                   : targetState === "working"
@@ -663,6 +677,7 @@ function SwarmBoardView({
   const [newestFirst, setNewestFirst] = useState(true);
   const [showArchivedCells, setShowArchivedCells] = useState(false);
   const [activeTab, setActiveTab] = useState("hive");
+  const { calmMode, visualCssVars, rootDataAttrs } = useHiveRootVisualProps();
 
   const providersById = useMemo(() => {
     const map = new Map<string, HarnessProviderMeta>();
@@ -689,23 +704,34 @@ function SwarmBoardView({
   const inFlightTidRef = useRef<string | null>(null);
   const reqSeqRef = useRef(0);
   const isLiveRef = useRef(true);
+  const mountedRef = useRef(true);
   const targetRef = useRef(targetThreadId);
   targetRef.current = targetThreadId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const fetchBoard = useCallback(
     async (opts?: { manual?: boolean }) => {
       const tid = targetRef.current;
-      if (!tid || inFlightTidRef.current === tid) return;
+      if (!tid || isSwarmDisabled() || inFlightTidRef.current === tid) return;
       inFlightTidRef.current = tid;
       const seq = ++reqSeqRef.current;
       if (opts?.manual) setIsFetching(true);
       try {
         const snap = await rpc.call("getSwarmBoard", { threadId: tid });
-        if (targetRef.current !== tid || reqSeqRef.current !== seq) return;
+        if (!mountedRef.current || isSwarmDisabled() || targetRef.current !== tid || reqSeqRef.current !== seq) {
+          return;
+        }
         recordSwarmSnapshot(tid, snap);
         const isObserver = (m: SwarmMember) =>
           m.role === "coordinator" ||
           m.name === "coordinator" ||
+          m.role === "hub" ||
           m.role === "monitor" ||
           m.role === "narrator" ||
           /^(?:narrator|monitor)(?:-\d+)?$/i.test(m.name);
@@ -726,13 +752,15 @@ function SwarmBoardView({
         }
         setError(null);
       } catch (err) {
-        if (targetRef.current !== tid || reqSeqRef.current !== seq) return;
+        if (!mountedRef.current || isSwarmDisabled() || targetRef.current !== tid || reqSeqRef.current !== seq) {
+          return;
+        }
         setError(err instanceof Error ? err : new Error(String(err)));
       } finally {
         if (inFlightTidRef.current === tid && reqSeqRef.current === seq) {
           inFlightTidRef.current = null;
         }
-        if (targetRef.current === tid && reqSeqRef.current === seq) {
+        if (mountedRef.current && targetRef.current === tid && reqSeqRef.current === seq) {
           setIsLoading(false);
           if (opts?.manual) setIsFetching(false);
         }
@@ -951,6 +979,7 @@ function SwarmBoardView({
   }
 
   const screenshots = data.screenshots ?? [];
+  const effectiveTab = activeTab === "shots" && screenshots.length === 0 ? "hive" : activeTab;
   const totalTasks = hiveCells.reduce((acc, c) => acc + c.total, 0);
   const doneTasks = hiveCells.reduce((acc, c) => acc + c.done, 0);
   const progressPct = totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
@@ -967,7 +996,7 @@ function SwarmBoardView({
           onSelect={onSelectSwarm}
         />
 
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="flex min-h-0 min-w-0 w-full flex-1 flex-col">
+        <Tabs value={effectiveTab} onValueChange={setActiveTab} className="flex min-h-0 min-w-0 w-full flex-1 flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
             <div className="min-w-0 flex-1 basis-[160px]">
               <div className="flex items-center gap-1.5">
@@ -1043,7 +1072,7 @@ function SwarmBoardView({
                     <TooltipContent>Jump to this swarm's thread</TooltipContent>
                   </Tooltip>
                 )}
-                {activeTab === "board" && (
+                {effectiveTab === "board" && (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -1073,7 +1102,7 @@ function SwarmBoardView({
                     >
                       {isLiveSwarm && (
                         <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400 hive-status-ping"
+                          className="relative h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400 hive-status-ping"
                           aria-hidden="true"
                         />
                       )}
@@ -1170,7 +1199,13 @@ function SwarmBoardView({
                   const { species, harnessProvider } = memberSpeciesAndProvider(chosen, providersById);
                   const ProviderIcon = experimental_ProviderIcon;
                   return (
-                    <Card className="swarm-hive-root rounded-xl border-amber-400/50 bg-card/95 p-3 text-xs shadow-none">
+                    <Card
+                      className={`swarm-hive-root rounded-xl border-amber-400/50 bg-card/95 p-3 text-xs shadow-none ${
+                        calmMode ? "swarm-hive-calm" : ""
+                      }`}
+                      style={visualCssVars as CSSProperties}
+                      {...rootDataAttrs}
+                    >
                       <div className="flex flex-wrap items-start justify-between gap-2.5">
                         <div className="flex min-w-0 flex-1 items-center gap-3">
                           <span
@@ -1548,8 +1583,9 @@ export function SwarmBoardTab({ threadId }: ExperimentalThreadTabProps) {
   const disabled = isSwarmDisabled();
 
   useEffect(() => {
+    if (disabled || !isVisible) return;
     notifyHostThreadChanged(threadId);
-  }, [threadId]);
+  }, [disabled, isVisible, threadId]);
 
   // Completely unmount all Hive DOM, SVG/Canvas animations, ResizeObservers, and RPC polling
   // whenever the user disables Swarm Hive or the right panel is hidden/collapsed.

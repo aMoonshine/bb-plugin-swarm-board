@@ -169,7 +169,7 @@ export function swarmMentionPattern(agent: string): RegExp {
   const escaped = agent.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
   return new RegExp(
     String.raw`(?<![\p{L}\p{N}_@-])@${escaped}(?![\p{L}\p{N}_-])`,
-    "u",
+    "iu",
   );
 }
 

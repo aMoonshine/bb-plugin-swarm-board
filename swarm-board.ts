@@ -1,6 +1,7 @@
-import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
+import { extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   emptySwarmBoardSnapshot,
   type SwarmBoardSnapshot,
@@ -46,23 +47,35 @@ function readArgFlag(args: readonly string[], ...names: string[]): string | unde
   return undefined;
 }
 
+function expandHomePath(raw: string, home: string): string {
+  if (raw === "~") return normalize(home);
+  if (raw.startsWith("~/") || raw.startsWith("~\\")) {
+    return join(home, raw.slice(2));
+  }
+  return raw;
+}
+
 export function resolveSwarmAppDataDir(options?: ReadSwarmBoardOptions): string {
-  const override = options?.appDataDir?.trim();
-  if (override) return normalize(override);
-  const env = options?.env ?? process.env;
   const home = options?.home ?? homedir();
+  const override = options?.appDataDir?.trim();
+  if (override) return normalize(expandHomePath(override, home));
+  const env = options?.env ?? process.env;
   const extraFlags = [env.AGY_FLAGS, env.ANTIGRAVITY_FLAGS]
     .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
     .flatMap((v) => v.trim().split(/\s+/));
-  const geminiRaw =
+  const geminiRaw = expandHomePath(
     env.GEMINI_CLI_HOME ||
-    readArgFlag(extraFlags, "--gemini-dir", "--gemini_dir") ||
-    ".gemini";
+      readArgFlag(extraFlags, "--gemini-dir", "--gemini_dir") ||
+      ".gemini",
+    home,
+  );
   const geminiDir = isAbsolute(geminiRaw) ? normalize(geminiRaw) : join(home, geminiRaw);
-  const appDataRaw =
+  const appDataRaw = expandHomePath(
     env.ANTIGRAVITY_APP_DATA_DIR ||
-    readArgFlag(extraFlags, "--app-data-dir", "--app_data_dir") ||
-    "antigravity-cli";
+      readArgFlag(extraFlags, "--app-data-dir", "--app_data_dir") ||
+      "antigravity-cli",
+    home,
+  );
   return isAbsolute(appDataRaw) ? normalize(appDataRaw) : join(geminiDir, appDataRaw);
 }
 
@@ -71,8 +84,9 @@ function readBoundedJsonText(path: string, maxBytes: number): string | null {
   let fd: number | null = null;
   try {
     fd = openSync(path, "r");
-    const size = fstatSync(fd).size;
-    if (size === 0 || size > maxBytes) return null;
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size === 0 || st.size > maxBytes) return null;
+    const size = st.size;
     const buf = Buffer.allocUnsafe(size);
     const bytesRead = readSync(fd, buf, 0, size, 0);
     return buf.subarray(0, bytesRead).toString("utf8");
@@ -97,7 +111,9 @@ function readBoundedTailLines(
   let fd: number | null = null;
   try {
     fd = openSync(path, "r");
-    const size = fstatSync(fd).size;
+    const st = fstatSync(fd);
+    if (!st.isFile()) return null;
+    const size = st.size;
     if (size === 0) return { text: "", tailTruncated: false, fileSize: 0, bytesRead: 0 };
     const start = Math.max(0, size - maxBytes);
     const toRead = size - start;
@@ -238,13 +254,36 @@ function parsePlan(raw: Record<string, unknown> | null): SwarmPlan | null {
   return { goalTitle, goalLine, tasks, threads };
 }
 
+function normalizeScreenshotInputPath(rawPath: string): string {
+  let cleaned = rawPath.trim();
+  if (
+    (cleaned.startsWith("`") && cleaned.endsWith("`")) ||
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  const mdLink = /^\[[^\]]*\]\(([^)]+)\)$/.exec(cleaned);
+  if (mdLink?.[1]) {
+    cleaned = mdLink[1].trim();
+  }
+  if (/^file:\/\//i.test(cleaned)) {
+    try {
+      return fileURLToPath(cleaned);
+    } catch {
+      return cleaned.replace(/^file:\/\/\/?/i, "");
+    }
+  }
+  return cleaned;
+}
+
 function extractScreenshots(messages: readonly SwarmMessage[]): SwarmScreenshot[] {
   const items: SwarmScreenshot[] = [];
   for (const msg of messages) {
     for (const line of msg.text.split(/\r?\n/)) {
       const match = line.trim().match(SCREENSHOT_LINE_RE);
       if (!match) continue;
-      const filePath = match[1]?.trim();
+      const filePath = match[1] ? normalizeScreenshotInputPath(match[1]) : "";
       if (!filePath) continue;
       items.push({
         path: filePath,
@@ -296,9 +335,10 @@ function parseBoardMessages(
     });
   }
 
-  const totalMessages = parsed.length;
+  const maxSeq = parsed.length > 0 ? parsed[parsed.length - 1]!.seq : 0;
+  const totalMessages = raw.tailTruncated ? Math.max(parsed.length, maxSeq) : parsed.length;
   const truncated = raw.tailTruncated || totalMessages > MAX_MESSAGES;
-  const messages = totalMessages > MAX_MESSAGES ? parsed.slice(-MAX_MESSAGES) : parsed;
+  const messages = parsed.length > MAX_MESSAGES ? parsed.slice(-MAX_MESSAGES) : parsed;
   const screenshots = extractScreenshots(messages);
   return { messages, screenshots, totalMessages, truncated };
 }
@@ -308,7 +348,14 @@ const MAX_TRANSCRIPT_SCAN_BYTES = 1024 * 1024;
 const MAX_VIEW_JSON_BYTES = 64 * 1024;
 const INPUT_TOKENS_RE = /"input_tokens"\s*:\s*(\d+)/g;
 const OUTPUT_TOKENS_RE = /"output_tokens"\s*:\s*(\d+)/g;
-const TOOL_CALL_NAME_RE = /"tool_calls"\s*:\s*\[/g;
+const TOOL_CALL_NAME_RE = /"tool_calls"\s*:\s*\[\s*\{/g;
+const GENERIC_STEP_RE = /"type"\s*:\s*"GENERIC"/g;
+
+function pathBasename(rawPath: string): string {
+  const clean = rawPath.trim().replace(/[\\/]+$/, "");
+  const slashIdx = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+  return (slashIdx >= 0 ? clean.slice(slashIdx + 1) : clean) || rawPath.trim();
+}
 
 const BOARD_ACTIVITY_LABELS: Record<string, string> = {
   swarm_wait: "Waiting for posts",
@@ -349,7 +396,7 @@ function describeToolCallStep(tc: Record<string, unknown>): string {
   if (pathArg) {
     const verb =
       name === "read_file" ? "Read" : name === "write_file" ? "Write" : name === "edit_file" ? "Edit" : "";
-    if (verb) return `${verb} ${basename(pathArg)}`;
+    if (verb) return `${verb} ${pathBasename(pathArg)}`;
   }
   if (name === "code_search" && args.Query) return cleanActivityLine(`Search ${unquoteArg(args.Query)}`);
   if (name === "swarm" && args.action) return cleanActivityLine(`swarm ${unquoteArg(args.action)} ${unquoteArg(args.name)}`);
@@ -401,10 +448,9 @@ function scanTranscriptWorkMetrics(
 
   // Also count GENERIC tool results as a reliable lower-bound on executed tools
   let genericResults = 0;
-  let idx = 0;
-  while ((idx = text.indexOf('"type":"GENERIC"', idx)) !== -1) {
+  GENERIC_STEP_RE.lastIndex = 0;
+  while (GENERIC_STEP_RE.exec(text) !== null) {
     genericResults += 1;
-    idx += 16;
   }
   toolCalls = Math.max(toolCalls, genericResults);
 
@@ -484,9 +530,22 @@ function readMemberLiveInfo(appDataDir: string, conversationId: string | null): 
   const tailSlice =
     scanned.text.length > MAX_TRANSCRIPT_TAIL_BYTES
       ? (() => {
-          const slice = scanned.text.slice(-MAX_TRANSCRIPT_TAIL_BYTES);
-          const nl = slice.indexOf("\n");
-          return nl >= 0 ? slice.slice(nl + 1) : slice;
+          let pos = scanned.text.length;
+          if (pos > 0 && scanned.text.charCodeAt(pos - 1) === 10) pos -= 1;
+          for (let count = 0; count < 12 && pos > 0; count += 1) {
+            const nl = scanned.text.lastIndexOf("\n", pos - 1);
+            if (nl < 0) {
+              pos = 0;
+              break;
+            }
+            pos = nl;
+          }
+          const minLinesStart = pos > 0 ? pos + 1 : 0;
+          const minStart = scanned.text.length - MAX_TRANSCRIPT_TAIL_BYTES;
+          const nextNl = scanned.text.indexOf("\n", minStart);
+          const byteCutStart =
+            nextNl >= 0 && nextNl < scanned.text.length - 1 ? nextNl + 1 : scanned.text.length;
+          return scanned.text.slice(Math.min(byteCutStart, minLinesStart));
         })()
       : scanned.text;
   const lines = tailSlice.split(/\r?\n/).filter((l) => l.trim().length > 0);
@@ -534,6 +593,10 @@ function readMemberLiveInfo(appDataDir: string, conversationId: string | null): 
       }
     }
 
+    if (step.type === "ERROR_MESSAGE") {
+      if (resolvedTurnEnded === null) resolvedTurnEnded = true;
+      continue;
+    }
     if (step.type === "GENERIC") {
       resultsCount += 1;
       if (resolvedTurnEnded === null && step.status === "RUNNING") {
@@ -542,6 +605,10 @@ function readMemberLiveInfo(appDataDir: string, conversationId: string | null): 
       continue;
     }
     if (step.type === "SYSTEM_MESSAGE") {
+      if (typeof step.content === "string" && WAKE_NOTICE_ABORT_RE.test(step.content)) {
+        if (resolvedTurnEnded === null) resolvedTurnEnded = true;
+        continue;
+      }
       if (resolvedTurnEnded === null && isWakeSystemMessage(step.content)) {
         resolvedTurnEnded = false;
         if (!activity) {
@@ -736,10 +803,22 @@ export function readSwarmBoard(providerThreadId: string, options?: ReadSwarmBoar
   }
 
   const { title, members: parsedMembers } = parseMembers(membersRaw);
-  const members = parsedMembers.map((member) => ({
-    ...member,
-    ...readMemberLiveInfo(appDataDir, member.conversationId),
-  }));
+  const members = parsedMembers.map((member) => {
+    const live = readMemberLiveInfo(appDataDir, member.conversationId);
+    if (member.killed || member.phase.toLowerCase() === "killed") {
+      return {
+        ...member,
+        ...live,
+        activity: null,
+        activityKind: null,
+        turnEnded: true,
+      };
+    }
+    return {
+      ...member,
+      ...live,
+    };
+  });
   const { messages, screenshots, totalMessages, truncated } = parseBoardMessages(boardRaw);
   const plan = parsePlan(planRaw);
   const { headline, workstreams } = parseViewJson(swarmDir, appDataDir, members);
@@ -795,8 +874,9 @@ export function computeSwarmActiveSummary(
     }
   }
 
-  // Active when any task worker is still alive, anyone is mid-turn, or swarm just started (coordinator only).
-  const active = hasLiveWorker || workingCount > 0 || (!hasAnyWorker && members.length > 0);
+  // Active when any task worker is still alive, anyone is mid-turn, or swarm just started (live coordinator only).
+  const hasLiveMember = workingCount + waitingCount > 0;
+  const active = hasLiveWorker || workingCount > 0 || (!hasAnyWorker && hasLiveMember);
   return {
     exists: true,
     active,
@@ -842,12 +922,18 @@ export function readSwarmSummary(
 }
 
 export function readSwarmScreenshot(filePath: string, options?: ReadSwarmBoardOptions): SwarmScreenshotData {
+  let fd: number | null = null;
   try {
+    const normalizedInput = normalizeScreenshotInputPath(filePath);
+    if (!normalizedInput) {
+      return { found: false, dataUrl: null, error: "Empty screenshot path" };
+    }
     const appDataDir = resolveSwarmAppDataDir(options);
+    const home = options?.home ?? homedir();
     const brainRoot = realpathSync(join(appDataDir, "brain"));
-    const resolvedTarget = realpathSync(resolve(filePath));
+    const resolvedTarget = realpathSync(resolve(expandHomePath(normalizedInput, home)));
     const rel = relative(brainRoot, resolvedTarget);
-    if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+    if (!rel || rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel)) {
       return { found: false, dataUrl: null, error: "Path outside Antigravity brain directory" };
     }
     const ext = extname(resolvedTarget).toLowerCase();
@@ -855,13 +941,19 @@ export function readSwarmScreenshot(filePath: string, options?: ReadSwarmBoardOp
     if (!mimeType) {
       return { found: false, dataUrl: null, error: "Unsupported image extension" };
     }
-    const buf = readFileSync(resolvedTarget);
-    if (buf.byteLength === 0 || buf.byteLength > MAX_SCREENSHOT_BYTES) {
+    fd = openSync(resolvedTarget, "r");
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size === 0 || st.size > MAX_SCREENSHOT_BYTES) {
+      return { found: false, dataUrl: null, error: "Screenshot exceeds size limit" };
+    }
+    const buf = Buffer.allocUnsafe(st.size);
+    const bytesRead = readSync(fd, buf, 0, st.size, 0);
+    if (bytesRead === 0) {
       return { found: false, dataUrl: null, error: "Screenshot exceeds size limit" };
     }
     return {
       found: true,
-      dataUrl: `data:${mimeType};base64,${buf.toString("base64")}`,
+      dataUrl: `data:${mimeType};base64,${buf.subarray(0, bytesRead).toString("base64")}`,
       error: null,
     };
   } catch (err) {
@@ -870,5 +962,13 @@ export function readSwarmScreenshot(filePath: string, options?: ReadSwarmBoardOp
       dataUrl: null,
       error: err instanceof Error ? err.message : "Failed to read screenshot",
     };
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
   }
 }

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   extractBbThreadBoardMessages,
+  filterFamilySubthreads,
   mapBbThreadToMember,
   mergeSwarmAndBbSubthreads,
   normalizeSubthreadName,
@@ -24,6 +25,7 @@ import {
   setSwarmDisabled,
   setSwarmDocked,
   setSwarmTabShowing,
+  syncSidebarThreadTitles,
   unifyOtherThreadsPanelWidthOverrides,
   upsertSwarmSummaries,
 } from "../swarm-store.ts";
@@ -3219,4 +3221,468 @@ test("server.ts enforces fork boundaries, getSwarmSummaries parity, AbortSignal 
     thread: { id: "thr_root" },
   });
   assert.equal(withBatchQueue.action, "proceed");
+});
+
+test("filterFamilySubthreads and server.ts isolate child threads with their own native /swarm across multiple parallel agents", async () => {
+  const filtered = filterFamilySubthreads(
+    "thr_hub",
+    [
+      { id: "thr_plain", parentThreadId: "thr_hub", title: "plain" },
+      { id: "thr_c1", parentThreadId: "thr_hub", title: "swarm-1" },
+      { id: "thr_c1_sub", parentThreadId: "thr_c1", title: "swarm-1-helper" },
+      { id: "thr_fork", parentThreadId: "thr_hub", originKind: "fork", title: "fork" },
+      { id: "thr_fork_sub", parentThreadId: "thr_fork", title: "fork-helper" },
+    ],
+    new Set(["thr_c1"]),
+  );
+  assert.deepEqual(
+    filtered.map((t) => t.id),
+    ["thr_plain"],
+  );
+
+  type HandlerMap = Record<string, (...args: any[]) => any>;
+  let rpcHandlers: HandlerMap = {};
+  const nativeSwarms = new Map<string, SwarmBoardSnapshot>([
+    [
+      "conv_hub",
+      {
+        exists: true,
+        providerThreadId: "conv_hub",
+        title: "Content Factory",
+        swarmId: "conv_hub",
+        createdAt: "2026-12-10T10:00:00Z",
+        headline: null,
+        plan: null,
+        workstreams: [],
+        members: [
+          {
+            name: "coordinator",
+            role: "coordinator",
+            phase: "RUNNING",
+            wakeMode: "working",
+            model: "gemini-3-pro",
+            workspaceMode: "inherit",
+            killed: false,
+            lastReadSeq: 1,
+            conversationId: "conv_hub",
+            activity: null,
+            activityKind: null,
+            steps: 1,
+            turnEnded: false,
+            lastError: null,
+          },
+        ],
+        messages: [],
+        screenshots: [],
+        totalMessages: 0,
+        truncated: false,
+        generatedAtMs: 1_000,
+      },
+    ],
+    ...([1, 2, 3] as const).map((idx): [string, SwarmBoardSnapshot] => [
+      `conv_c${idx}`,
+      {
+        exists: true,
+        providerThreadId: `conv_c${idx}`,
+        title: `CS2 Swarm ${idx}`,
+        swarmId: `conv_c${idx}`,
+        createdAt: `2026-12-10T15:4${idx}:00Z`,
+        headline: null,
+        plan: null,
+        workstreams: [],
+        members: [
+          {
+            name: "coordinator",
+            role: "coordinator",
+            phase: "RUNNING",
+            wakeMode: "working",
+            model: "gemini-4-neon",
+            workspaceMode: "inherit",
+            killed: false,
+            lastReadSeq: 1,
+            conversationId: `conv_c${idx}`,
+            activity: null,
+            activityKind: null,
+            steps: 2,
+            turnEnded: false,
+            lastError: null,
+          },
+          {
+            name: `shooter-${idx}`,
+            role: "worker",
+            phase: "RUNNING",
+            wakeMode: "working",
+            model: "gemini-4-hydrogen",
+            workspaceMode: "share",
+            killed: false,
+            lastReadSeq: 1,
+            conversationId: `conv_c${idx}_w`,
+            activity: null,
+            activityKind: null,
+            steps: 1,
+            turnEnded: false,
+            lastError: null,
+          },
+        ],
+        messages: [],
+        screenshots: [],
+        totalMessages: 0,
+        truncated: false,
+        generatedAtMs: 2_000 + idx,
+      },
+    ]),
+  ]);
+
+  const threads = new Map<string, any>([
+    ["thr_hub", { id: "thr_hub", environmentId: "env_1", status: "idle", title: "Контент завод", createdAt: 1_000 }],
+    ["thr_plain", { id: "thr_plain", parentThreadId: "thr_hub", environmentId: "env_1", status: "idle", title: "donor-reader", createdAt: 2_000 }],
+    ["thr_c1", { id: "thr_c1", parentThreadId: "thr_hub", environmentId: "env_1", status: "active", title: "Bench CS2 1/3", createdAt: 3_000 }],
+    ["thr_c1_sub", { id: "thr_c1_sub", parentThreadId: "thr_c1", environmentId: "env_1", status: "active", title: "c1-subworker", createdAt: 3_100 }],
+    ["thr_c2", { id: "thr_c2", parentThreadId: "thr_hub", environmentId: "env_1", status: "active", title: "Bench CS2 2/3", createdAt: 4_000 }],
+    ["thr_c3", { id: "thr_c3", parentThreadId: "thr_hub", environmentId: "env_1", status: "active", title: "Bench CS2 3/3", createdAt: 5_000 }],
+  ]);
+
+  const mockBb: any = {
+    settings: {
+      define: () => ({
+        get: async () => ({ autoOpenSwarmBoard: true, interceptSlashCommand: true, appDataDirOverride: "" }),
+        onChange: () => {},
+      }),
+    },
+    hosts: {
+      experimental_client: () => ({
+        call: async (method: string, args: { providerThreadId: string }) => {
+          const snap = nativeSwarms.get(args.providerThreadId);
+          if (method === "readSwarmBoard") {
+            return snap ?? {
+              exists: false,
+              providerThreadId: args.providerThreadId,
+              title: null,
+              swarmId: null,
+              createdAt: null,
+              headline: null,
+              plan: null,
+              workstreams: [],
+              members: [],
+              messages: [],
+              screenshots: [],
+              totalMessages: 0,
+              truncated: false,
+              generatedAtMs: 0,
+            };
+          }
+          if (!snap?.exists) {
+            return { exists: false, active: false, workingCount: 0, waitingCount: 0, totalMembers: 0, title: null, createdAt: null };
+          }
+          return {
+            exists: true,
+            active: true,
+            workingCount: snap.members.length,
+            waitingCount: 0,
+            totalMembers: snap.members.length,
+            title: snap.title,
+            createdAt: snap.createdAt,
+          };
+        },
+      }),
+    },
+    sdk: {
+      threads: {
+        get: async ({ threadId }: { threadId: string }) => ({ thread: threads.get(threadId) }),
+        defaultExecutionOptions: async () => ({ model: "gpt-5.4" }),
+        context: async () => ({ usage: { usedTokens: 1_000 } }),
+        experimental_listAncestors: async ({ threadIds }: { threadIds: string[] }) => ({
+          threads: threadIds.map((id) => {
+            if (id === "thr_c1_sub") return { threadId: id, ancestorIds: ["thr_c1", "thr_hub"] };
+            if (id === "thr_c1" || id === "thr_c2" || id === "thr_c3" || id === "thr_plain") {
+              return { threadId: id, ancestorIds: ["thr_hub"] };
+            }
+            return { threadId: id, ancestorIds: [] };
+          }),
+        }),
+        experimental_listDescendants: async ({ threadIds }: { threadIds: string[] }) => ({
+          threads: threadIds.map((id) => {
+            if (id === "thr_hub") {
+              return { threadId: id, descendantIds: ["thr_plain", "thr_c1", "thr_c1_sub", "thr_c2", "thr_c3"] };
+            }
+            if (id === "thr_c1") {
+              return { threadId: id, descendantIds: ["thr_c1_sub"] };
+            }
+            return { threadId: id, descendantIds: [] };
+          }),
+        }),
+        events: {
+          list: async ({ threadId, types }: { threadId: string; types?: string[] }) => {
+            if (types?.includes("thread/identity")) {
+              const map: Record<string, string> = {
+                thr_hub: "conv_hub",
+                thr_c1: "conv_c1",
+                thr_c2: "conv_c2",
+                thr_c3: "conv_c3",
+              };
+              const pid = map[threadId];
+              return pid ? [{ type: "thread/identity", data: { providerThreadId: pid } }] : [];
+            }
+            return [{ seq: 1, type: "client/turn/requested", createdAt: 3_200, data: { senderThreadId: "thr_hub", input: [] } }];
+          },
+        },
+      },
+      environments: { get: async () => ({ environment: { hostId: "host_1" } }) },
+    },
+    rpc: {
+      register: (_contract: unknown, handlers: HandlerMap) => {
+        rpcHandlers = handlers;
+      },
+      experimental_invalidate: () => {},
+    },
+    experimental_hooks: { on: () => {} },
+    events: { on: () => {} },
+    realtime: { publish: () => {} },
+    log: { warn: () => {}, debug: () => {} },
+    onDispose: () => {},
+  };
+
+  await serverPlugin(mockBb);
+  const sig = new AbortController().signal;
+
+  const hubBoard: SwarmBoardSnapshot = await rpcHandlers.getSwarmBoard({ threadId: "thr_hub" }, { experimental_signal: sig });
+  assert.equal(hubBoard.rootThreadId, "thr_hub");
+  assert.deepEqual(
+    hubBoard.members.map((m) => m.name),
+    ["coordinator", "thread-hub", "donor-reader"],
+    "Parent hub must keep only its own native swarm + plain BB subthreads, never child /swarm instances",
+  );
+
+  const c1Board: SwarmBoardSnapshot = await rpcHandlers.getSwarmBoard({ threadId: "thr_c1" }, { experimental_signal: sig });
+  assert.equal(c1Board.rootThreadId, "thr_c1");
+  assert.equal(c1Board.title, "CS2 Swarm 1");
+  assert.deepEqual(c1Board.members.map((m) => m.name), ["coordinator", "shooter-1", "thread-hub", "c1-subworker"]);
+
+  const c1SubBoard: SwarmBoardSnapshot = await rpcHandlers.getSwarmBoard({ threadId: "thr_c1_sub" }, { experimental_signal: sig });
+  assert.equal(c1SubBoard.rootThreadId, "thr_c1", "Plain subthread under child swarm stops at child swarm, not grandparent hub");
+
+  const c2Board: SwarmBoardSnapshot = await rpcHandlers.getSwarmBoard({ threadId: "thr_c2" }, { experimental_signal: sig });
+  assert.equal(c2Board.rootThreadId, "thr_c2");
+  assert.deepEqual(c2Board.members.map((m) => m.name), ["coordinator", "shooter-2"]);
+
+  const summariesRes = await rpcHandlers.getSwarmSummaries(
+    { threadIds: ["thr_hub", "thr_c1", "thr_c2", "thr_c3"] },
+    { experimental_signal: sig },
+  );
+  assert.deepEqual(
+    summariesRes.summaries.map((s: any) => [s.threadId, s.rootThreadId]),
+    [
+      ["thr_hub", "thr_hub"],
+      ["thr_c1", "thr_c1"],
+      ["thr_c2", "thr_c2"],
+      ["thr_c3", "thr_c3"],
+    ],
+  );
+
+  const hubSummary = summariesRes.summaries.find((s: any) => s.threadId === "thr_hub");
+  assert.equal(hubSummary.subthreadCount, 1, "Parent summary must exclude independent child swarms from subthreadCount");
+
+  // Store-level regression: sidebar parentThreadId + getSwarmSummaries + getSwarmBoard keep all 4 switcher chips stable.
+  syncSidebarThreadTitles([
+    { id: "thr_hub", title: "Контент завод" },
+    { id: "thr_c1", parentThreadId: "thr_hub", title: "Bench CS2 1/3" },
+    { id: "thr_c2", parentThreadId: "thr_hub", title: "Bench CS2 2/3" },
+    { id: "thr_c3", parentThreadId: "thr_hub", title: "Bench CS2 3/3" },
+  ]);
+  upsertSwarmSummaries(summariesRes.summaries);
+  recordSwarmSnapshot("thr_c1", c1Board);
+  recordSwarmSnapshot("thr_c2", c2Board);
+  recordSwarmSnapshot("thr_hub", hubBoard);
+
+  const allKnownIds = getAllKnownSwarms().map((s) => s.threadId);
+  for (const expectedId of ["thr_hub", "thr_c1", "thr_c2", "thr_c3"]) {
+    assert.ok(allKnownIds.includes(expectedId), `Switcher must retain independent swarm ${expectedId}`);
+  }
+  notifyHostThreadChanged("thr_c2");
+  assert.equal(resolveDisplayedSwarmThreadId("thr_c2"), "thr_c2");
+  notifyHostThreadChanged("thr_c1_sub");
+  // When parent map knows thr_c1_sub -> thr_c1 (wait: not in sidebar above, sync parent):
+  syncSidebarThreadTitles([{ id: "thr_c1_sub", parentThreadId: "thr_c1", title: "c1-subworker" }]);
+  assert.equal(resolveDisplayedSwarmThreadId("thr_c1_sub"), "thr_c1");
+});
+
+test("computeHiveLinks ignores inline @mentions inside subthread prose while pre-swarm /swarm children stay isolated", async () => {
+  const nowMs = 10_000_000;
+  const snap: SwarmBoardSnapshot = {
+    exists: true,
+    providerThreadId: null,
+    title: "Parent Hub",
+    swarmId: "bb:thr_parent",
+    createdAt: "2026-12-10 15:00:00",
+    headline: null,
+    plan: null,
+    workstreams: [],
+    members: [
+      {
+        name: "coordinator",
+        role: "coordinator",
+        phase: "WAITING",
+        wakeMode: "idle",
+        model: "gpt-5.4",
+        workspaceMode: null,
+        killed: false,
+        lastReadSeq: null,
+        conversationId: null,
+        activity: null,
+        activityKind: null,
+        steps: 1,
+        turnEnded: true,
+        lastError: null,
+        kind: "bb-thread",
+      },
+      {
+        name: "sub-alpha",
+        role: "worker",
+        phase: "RUNNING",
+        wakeMode: "working",
+        model: "gpt-5.4",
+        workspaceMode: null,
+        killed: false,
+        lastReadSeq: null,
+        conversationId: null,
+        activity: null,
+        activityKind: null,
+        steps: 2,
+        turnEnded: false,
+        lastError: null,
+        kind: "bb-thread",
+      },
+      {
+        name: "sub-beta",
+        role: "worker",
+        phase: "RUNNING",
+        wakeMode: "working",
+        model: "gpt-5.4",
+        workspaceMode: null,
+        killed: false,
+        lastReadSeq: null,
+        conversationId: null,
+        activity: null,
+        activityKind: null,
+        steps: 2,
+        turnEnded: false,
+        lastError: null,
+        kind: "bb-thread",
+      },
+    ],
+    messages: [
+      {
+        seq: 1,
+        agent: "sub-alpha",
+        text: "@coordinator Checked report; ignoring unrelated note about @sub-beta in body.",
+        time: "2026-12-10 15:01:00",
+        timeMs: nowMs - 5_000,
+        kind: null,
+        channel: "subthread",
+      },
+    ],
+    screenshots: [],
+    totalMessages: 1,
+    truncated: false,
+    generatedAtMs: nowMs,
+    hasNativeSwarm: false,
+    hasSubthreads: true,
+  };
+  const cells = buildHiveCells(snap);
+  const coord = snap.members[0]!;
+  const layout = computeHiveLayout({ cells, coordinator: coord, containerWidth: 680, zoomScale: 1 });
+  const links = computeHiveLinks(snap, layout.bees, nowMs);
+  assert.deepEqual(
+    links.map((l) => `${l.from}->${l.to}`),
+    ["sub-alpha->coordinator"],
+    "Subthread body @mentions must never draw bogus bumblebee-to-bumblebee links",
+  );
+
+  // Also test booting /swarm child thread BEFORE swarm.json exists on disk.
+  type HandlerMap = Record<string, (...args: any[]) => any>;
+  let rpcHandlers: HandlerMap = {};
+  const threads = new Map<string, any>([
+    ["thr_p", { id: "thr_p", environmentId: "env_1", status: "idle", title: "Parent" }],
+    ["thr_helper", { id: "thr_helper", parentThreadId: "thr_p", environmentId: "env_1", status: "active", title: "helper" }],
+    [
+      "thr_boot_swarm",
+      {
+        id: "thr_boot_swarm",
+        parentThreadId: "thr_p",
+        environmentId: "env_1",
+        status: "active",
+        title: "Bench CS2 [Booting]",
+        titleFallback: "/swarm Build CS2 Dust II",
+      },
+    ],
+  ]);
+  const mockBb: any = {
+    settings: {
+      define: () => ({
+        get: async () => ({ autoOpenSwarmBoard: true, interceptSlashCommand: true, appDataDirOverride: "" }),
+        onChange: () => {},
+      }),
+    },
+    hosts: {
+      experimental_client: () => ({
+        call: async () => ({ exists: false, active: false, workingCount: 0, waitingCount: 0, totalMembers: 0, title: null, createdAt: null }),
+      }),
+    },
+    sdk: {
+      threads: {
+        get: async ({ threadId }: { threadId: string }) => ({ thread: threads.get(threadId) }),
+        defaultExecutionOptions: async () => ({ model: "gpt-5.4" }),
+        context: async () => ({ usage: { usedTokens: 100 } }),
+        experimental_listAncestors: async ({ threadIds }: { threadIds: string[] }) => ({
+          threads: threadIds.map((id) => ({ threadId: id, ancestorIds: id === "thr_p" ? [] : ["thr_p"] })),
+        }),
+        experimental_listDescendants: async ({ threadIds }: { threadIds: string[] }) => ({
+          threads: threadIds.map((id) => ({
+            threadId: id,
+            descendantIds: id === "thr_p" ? ["thr_helper", "thr_boot_swarm"] : [],
+          })),
+        }),
+        events: {
+          list: async () => [],
+        },
+      },
+      environments: { get: async () => ({ environment: { hostId: "host_1" } }) },
+    },
+    rpc: {
+      register: (_c: unknown, h: HandlerMap) => {
+        rpcHandlers = h;
+      },
+      experimental_invalidate: () => {},
+    },
+    experimental_hooks: { on: () => {} },
+    events: { on: () => {} },
+    realtime: { publish: () => {} },
+    log: { warn: () => {}, debug: () => {} },
+    onDispose: () => {},
+  };
+  await serverPlugin(mockBb);
+  const sig = new AbortController().signal;
+
+  const bootBoard: SwarmBoardSnapshot = await rpcHandlers.getSwarmBoard({ threadId: "thr_boot_swarm" }, { experimental_signal: sig });
+  assert.equal(bootBoard.exists, false, "Booting /swarm subthread must not inherit parent bumblebees before swarm.json is written");
+
+  const parentBoard: SwarmBoardSnapshot = await rpcHandlers.getSwarmBoard({ threadId: "thr_p" }, { experimental_signal: sig });
+  assert.deepEqual(
+    parentBoard.members.map((m) => m.name),
+    ["coordinator", "helper"],
+    "Parent hive must exclude booting /swarm child threads",
+  );
+
+  // Sidebar sync must not link thr_boot_swarm -> thr_p in parentByThreadId either.
+  syncSidebarThreadTitles([
+    { id: "thr_p", title: "Parent" },
+    { id: "thr_boot_swarm", parentThreadId: "thr_p", title: "Bench CS2", titleFallback: "/swarm Build CS2" },
+  ]);
+  upsertSwarmSummaries([deriveSummaryFromSnapshot("thr_p", parentBoard)]);
+  notifyHostThreadChanged("thr_boot_swarm");
+  assert.equal(
+    resolveOwnThreadSwarmId("thr_boot_swarm"),
+    null,
+    "Sidebar sync must not map /swarm subthread to parent swarm before swarm.json is ready",
+  );
 });

@@ -114,7 +114,7 @@ function requestToggleSwarm(threadId: string, panel: ExperimentalPanelController
   manuallyOpenedThreads.add(threadId);
   notifyUi();
   try {
-    const ok = panel.toggleTab(SWARM_FIXED_TAB);
+    const ok = panel.openTab(SWARM_FIXED_TAB);
     if (!ok) {
       pendingOpenThreads.add(threadId);
       notifyUi();
@@ -311,6 +311,7 @@ function useSwarmTabVisible({ threadId }: ExperimentalThreadTabProps): boolean {
     if (disabled) return;
     let cancelled = false;
     let rafId: number | null = null;
+    let autoOpenRafId: number | null = null;
 
     if (pendingOpenThreads.has(threadId)) {
       let opened = false;
@@ -342,11 +343,24 @@ function useSwarmTabVisible({ threadId }: ExperimentalThreadTabProps): boolean {
       if (exists && autoOpenEnabled) {
         const key = `${threadId}:${swarmId ?? "default"}`;
         if (!autoOpenedSwarms.has(key) && (transitionedToLive || isRecentSwarm(createdAt))) {
+          let opened = false;
           try {
-            const opened = panel.openTab(SWARM_FIXED_TAB);
+            opened = Boolean(panel.openTab(SWARM_FIXED_TAB));
             if (opened) autoOpenedSwarms.add(key);
           } catch {
-            // Ignore surfaces without a side panel.
+            // Retry on animation frame once fixed tab becomes available.
+          }
+          if (!opened && typeof window !== "undefined") {
+            autoOpenRafId = window.requestAnimationFrame(() => {
+              if (cancelled || isSwarmDisabled() || autoOpenedSwarms.has(key)) return;
+              try {
+                if (panel.openTab(SWARM_FIXED_TAB)) {
+                  autoOpenedSwarms.add(key);
+                }
+              } catch {
+                // Ignore surfaces without a side panel.
+              }
+            });
           }
         }
       }
@@ -356,6 +370,9 @@ function useSwarmTabVisible({ threadId }: ExperimentalThreadTabProps): boolean {
       cancelled = true;
       if (rafId !== null && typeof window !== "undefined") {
         window.cancelAnimationFrame(rafId);
+      }
+      if (autoOpenRafId !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(autoOpenRafId);
       }
     };
   }, [autoOpenEnabled, createdAt, disabled, exists, hasData, manuallyOpened, panel, swarmId, threadId, uiTick]);

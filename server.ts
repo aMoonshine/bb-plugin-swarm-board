@@ -1,6 +1,7 @@
 import { type BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   extractBbThreadBoardMessages,
+  filterFamilySubthreads,
   formatBbTimestamp,
   mapBbThreadToMember,
   mergeSwarmAndBbSubthreads,
@@ -12,6 +13,7 @@ import {
 } from "./bb-threads.ts";
 import {
   emptySwarmBoardSnapshot,
+  isIndependentSwarmThread,
   swarmHostContract,
   swarmRpcContract,
   type SwarmBoardSnapshot,
@@ -25,7 +27,16 @@ const MAX_THREAD_IDENTITY_CACHE = 256;
 const MAX_SUBTHREAD_DESCENDANTS = 32;
 const SUBTHREAD_EVENTS_CACHE_TTL_MS = 30_000;
 const SUBTHREAD_SUMMARY_CACHE_TTL_MS = 3_500;
+const NATIVE_SWARM_NEGATIVE_TTL_MS = 2_000;
+const NATIVE_SWARM_POSITIVE_TTL_MS = 30_000;
 const SLASH_BOARD_RE = /^\/swarm(?:\s+board|-board)$/i;
+
+interface CachedNativeSwarmPresence {
+  exists: boolean;
+  archived: boolean;
+  updatedAt: number | null;
+  fetchedAtMs: number;
+}
 
 interface CachedSubthreadEvents {
   updatedAt: number | null;
@@ -136,6 +147,9 @@ export default async function plugin(bb: BbPluginApi) {
   const subthreadEventsCache = new BoundedCache<string, CachedSubthreadEvents>(MAX_THREAD_IDENTITY_CACHE);
   const subthreadSummaryCache = new BoundedCache<string, CachedSubthreadSummary>(MAX_THREAD_IDENTITY_CACHE);
   const archivedThreadCache = new BoundedCache<string, BbThreadLike>(MAX_THREAD_IDENTITY_CACHE);
+  const nativeSwarmExistsCache = new BoundedCache<string, CachedNativeSwarmPresence>(
+    MAX_THREAD_IDENTITY_CACHE,
+  );
   const childToRootCache = new BoundedCache<string, string>(MAX_THREAD_IDENTITY_CACHE);
   const threadTargetRevisions = new BoundedCache<string, number>(MAX_THREAD_IDENTITY_CACHE);
   let disposeGeneration = 0;
@@ -167,6 +181,13 @@ export default async function plugin(bb: BbPluginApi) {
     if (options?.dropIdentity) {
       bumpTargetRevision(thread.id);
       threadIdentityCache.delete(thread.id);
+      const cachedPresence = nativeSwarmExistsCache.get(thread.id);
+      if (!cachedPresence?.exists) {
+        nativeSwarmExistsCache.delete(thread.id);
+      }
+    }
+    if (thread.deletedAt) {
+      nativeSwarmExistsCache.delete(thread.id);
     }
     subthreadEventsCache.delete(thread.id);
     archivedThreadCache.delete(thread.id);
@@ -176,28 +197,76 @@ export default async function plugin(bb: BbPluginApi) {
     bb.rpc.experimental_invalidate([...affected].map((id) => `swarm:${id}`));
   }
 
-  function filterFamilySubthreads(
+  async function hasThreadNativeSwarm(
+    threadId: string,
+    signal: AbortSignal,
+    meta?: { archivedAt?: number | null; updatedAt?: number | null },
+  ): Promise<boolean> {
+    const now = Date.now();
+    const archived = typeof meta?.archivedAt === "number" && Number.isFinite(meta.archivedAt);
+    const updatedAt =
+      typeof meta?.updatedAt === "number" && Number.isFinite(meta.updatedAt) ? meta.updatedAt : null;
+    const cached = nativeSwarmExistsCache.get(threadId);
+    if (cached) {
+      if (archived && cached.archived) return cached.exists;
+      const ttl = cached.exists ? NATIVE_SWARM_POSITIVE_TTL_MS : NATIVE_SWARM_NEGATIVE_TTL_MS;
+      if ((updatedAt === null || cached.updatedAt === updatedAt) && now - cached.fetchedAtMs < ttl) {
+        return cached.exists;
+      }
+    }
+
+    const target = await resolveThreadTarget(threadId, signal);
+    if (!target || signal.aborted) return cached?.exists ?? false;
+    try {
+      const override = currentSettings.appDataDirOverride.trim();
+      const res = await hostClient.call(
+        "readSwarmSummary",
+        {
+          providerThreadId: target.providerThreadId,
+          ...(override ? { appDataDirOverride: override } : {}),
+        },
+        { hostId: target.hostId, signal },
+      );
+      const exists = Boolean(res?.exists);
+      if (!signal.aborted) {
+        nativeSwarmExistsCache.set(threadId, { exists, archived, updatedAt, fetchedAtMs: now });
+      }
+      return exists;
+    } catch {
+      return cached?.exists ?? false;
+    }
+  }
+
+  async function collectIsolatedSubrootIds(
     rootId: string,
     candidates: readonly (BbThreadLike | null)[],
-  ): BbThreadLike[] {
-    const byId = new Map<string, BbThreadLike>();
-    for (const t of candidates) {
-      if (t) byId.set(t.id, t);
-    }
-    return candidates.filter((t): t is BbThreadLike => {
-      if (!t || t.deletedAt || t.originKind === "fork") return false;
-      let cursorId = t.parentThreadId ?? null;
-      const visited = new Set<string>([t.id]);
-      while (cursorId && cursorId !== rootId) {
-        if (visited.has(cursorId)) return false;
-        visited.add(cursorId);
-        const parent = byId.get(cursorId);
-        if (!parent) break;
-        if (parent.deletedAt || parent.originKind === "fork") return false;
-        cursorId = parent.parentThreadId ?? null;
+    signal: AbortSignal,
+  ): Promise<Set<string>> {
+    const unique: BbThreadLike[] = [];
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      if (!candidate || candidate.id === rootId || candidate.deletedAt || candidate.originKind === "fork") {
+        continue;
       }
-      return true;
+      if (seen.has(candidate.id)) continue;
+      seen.add(candidate.id);
+      unique.push(candidate);
+    }
+    const isolatedIds = new Set<string>();
+    if (unique.length === 0) return isolatedIds;
+    await mapWithConcurrency(unique, 8, async (sub) => {
+      if (
+        isIndependentSwarmThread(sub) ||
+        (await hasThreadNativeSwarm(sub.id, signal, {
+          archivedAt: sub.archivedAt,
+          updatedAt: sub.updatedAt,
+        }))
+      ) {
+        isolatedIds.add(sub.id);
+        childToRootCache.delete(sub.id);
+      }
     });
+    return isolatedIds;
   }
 
   async function resolveThreadTarget(
@@ -275,7 +344,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (!target) return emptySwarmBoardSnapshot(null);
     try {
       const override = currentSettings.appDataDirOverride.trim();
-      return await hostClient.call(
+      const snap = await hostClient.call(
         "readSwarmBoard",
         {
           providerThreadId: target.providerThreadId,
@@ -283,6 +352,15 @@ export default async function plugin(bb: BbPluginApi) {
         },
         { hostId: target.hostId, signal },
       );
+      if (snap.exists && !signal.aborted) {
+        nativeSwarmExistsCache.set(threadId, {
+          exists: true,
+          archived: false,
+          updatedAt: null,
+          fetchedAtMs: Date.now(),
+        });
+      }
+      return snap;
     } catch (err) {
       bb.log.debug(
         `readSwarmBoard failed for ${threadId}: ${err instanceof Error ? err.message : String(err)}`,
@@ -298,7 +376,8 @@ export default async function plugin(bb: BbPluginApi) {
     try {
       const curRaw = await bb.sdk.threads.get({ threadId, signal });
       const { thread: cur } = unwrapBbThreadDetail(curRaw as BbThreadLike);
-      if (!cur.parentThreadId || cur.originKind === "fork") {
+      if (!cur.parentThreadId || cur.originKind === "fork" || isIndependentSwarmThread(cur)) {
+        if (isIndependentSwarmThread(cur)) childToRootCache.delete(threadId);
         return { rootId: threadId, rootThread: cur };
       }
       const ancRes = await bb.sdk.threads.experimental_listAncestors({
@@ -315,10 +394,16 @@ export default async function plugin(bb: BbPluginApi) {
           const ancRaw = await bb.sdk.threads.get({ threadId: candidateId, signal });
           const { thread: anc } = unwrapBbThreadDetail(ancRaw as BbThreadLike);
           if (anc.deletedAt) continue;
+          const ancHasSwarm =
+            isIndependentSwarmThread(anc) ||
+            (await hasThreadNativeSwarm(candidateId, signal, {
+              archivedAt: anc.archivedAt,
+              updatedAt: anc.updatedAt,
+            }));
           bestRootId = candidateId;
           bestRootThread = anc;
-          // A forked thread begins its own independent family tree; do not climb past a fork boundary.
-          if (!anc.parentThreadId || anc.originKind === "fork") {
+          // Stop climbing at root, fork, or any ancestor running its own independent /swarm.
+          if (!anc.parentThreadId || anc.originKind === "fork" || ancHasSwarm) {
             break;
           }
         } catch {
@@ -540,7 +625,8 @@ export default async function plugin(bb: BbPluginApi) {
       }
     });
 
-    const subthreads = filterFamilySubthreads(rootId, rawDetails).sort(
+    const isolatedIds = await collectIsolatedSubrootIds(rootId, rawDetails, signal);
+    const subthreads = filterFamilySubthreads(rootId, rawDetails, isolatedIds).sort(
       (a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id),
     );
     if (subthreads.length === 0) {
@@ -611,8 +697,16 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(swarmRpcContract, {
     async getSwarmBoard({ threadId }, context): Promise<SwarmBoardSnapshot> {
       const signal = context.experimental_signal;
-      const { rootId, rootThread } = await resolveFamilyRoot(threadId, signal);
       const nativeOwn = await readNativeSwarmBoard(threadId, signal);
+      let rootId = threadId;
+      let rootThread: BbThreadLike | null = null;
+      if (nativeOwn.exists) {
+        childToRootCache.delete(threadId);
+      } else {
+        const resolved = await resolveFamilyRoot(threadId, signal);
+        rootId = resolved.rootId;
+        rootThread = resolved.rootThread;
+      }
       const nativeSnap =
         nativeOwn.exists || rootId === threadId
           ? nativeOwn
@@ -724,7 +818,8 @@ export default async function plugin(bb: BbPluginApi) {
           if (signal.aborted) {
             return { summary: cached ?? null, failed: true };
           }
-          const validSubs = filterFamilySubthreads(rootId, rawChildren);
+          const isolatedIds = await collectIsolatedSubrootIds(rootId, rawChildren, signal);
+          const validSubs = filterFamilySubthreads(rootId, rawChildren, isolatedIds);
           if (validSubs.length === 0) {
             return childFetchFailed
               ? { summary: cached ?? null, failed: true }
@@ -801,7 +896,19 @@ export default async function plugin(bb: BbPluginApi) {
                 },
                 { hostId: target.hostId, signal },
               );
-              native = { threadId, ...res };
+              native = {
+                threadId,
+                ...res,
+                ...(res.exists ? { rootThreadId: threadId } : {}),
+              };
+              if (!signal.aborted) {
+                nativeSwarmExistsCache.set(threadId, {
+                  exists: Boolean(res?.exists),
+                  archived: false,
+                  updatedAt: null,
+                  fetchedAtMs: Date.now(),
+                });
+              }
             } catch {
               nativeFailed = true;
               /* keep empty native */
@@ -908,6 +1015,7 @@ export default async function plugin(bb: BbPluginApi) {
     subthreadEventsCache.clear();
     subthreadSummaryCache.clear();
     archivedThreadCache.clear();
+    nativeSwarmExistsCache.clear();
     childToRootCache.clear();
   });
 }

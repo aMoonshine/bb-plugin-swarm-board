@@ -562,3 +562,31 @@ export function mergeSwarmAndBbSubthreads(
     generatedAtMs: Math.max(nativeSnap.generatedAtMs ?? 0, bbSnap.generatedAtMs ?? 0) || Date.now(),
   };
 }
+
+/** Filters descendant threads to a root's own family, pruning independent child /swarm roots and their subtrees. */
+export function filterFamilySubthreads(
+  rootId: string,
+  candidates: readonly (BbThreadLike | null)[],
+  isolatedRootIds?: ReadonlySet<string>,
+): BbThreadLike[] {
+  const byId = new Map<string, BbThreadLike>();
+  for (const t of candidates) {
+    if (t) byId.set(t.id, t);
+  }
+  return candidates.filter((t): t is BbThreadLike => {
+    if (!t || t.deletedAt || t.originKind === "fork") return false;
+    if (t.id !== rootId && isolatedRootIds?.has(t.id)) return false;
+    let cursorId = t.parentThreadId ?? null;
+    const visited = new Set<string>([t.id]);
+    while (cursorId && cursorId !== rootId) {
+      if (visited.has(cursorId)) return false;
+      visited.add(cursorId);
+      if (isolatedRootIds?.has(cursorId)) return false;
+      const parent = byId.get(cursorId);
+      if (!parent) break;
+      if (parent.deletedAt || parent.originKind === "fork") return false;
+      cursorId = parent.parentThreadId ?? null;
+    }
+    return true;
+  });
+}

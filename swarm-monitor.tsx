@@ -20,7 +20,7 @@ import {
 } from "./swarm-store.js";
 
 const SUMMARY_POLL_MS = 4500;
-const MAX_PROBED_THREADS = 45;
+const MAX_PROBED_THREADS = 100;
 const STYLE_ID = "swarm-board-header-hex-style";
 const BTN_CLASS = "swarm-hdr-hex-btn";
 const ACTIVE_CLASS = "swarm-hdr-hex-active";

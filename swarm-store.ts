@@ -4,11 +4,12 @@ import {
   saveHiveVisualSettings,
   type HiveVisualSettings,
 } from "./hive-skins.ts";
-import type {
-  SwarmBoardSnapshot,
-  SwarmMember,
-  SwarmThreadSummary,
-} from "./swarm-contract.js";
+import {
+  isIndependentSwarmThread,
+  type SwarmBoardSnapshot,
+  type SwarmMember,
+  type SwarmThreadSummary,
+} from "./swarm-contract.ts";
 
 const ROLE_OBSERVER_RE = /^(?:narrator|monitor)(?:-\d+)?$/i;
 
@@ -302,9 +303,15 @@ export function upsertSwarmSummaries(items: readonly SwarmThreadSummary[]): void
       summariesMap.set(canonicalId, next);
       changed = true;
     }
-    if (next.exists && !lastActiveSwarmThreadId) {
-      lastActiveSwarmThreadId = canonicalId;
-      changed = true;
+    if (
+      next.exists &&
+      (!lastActiveSwarmThreadId ||
+        (pinnedSwarmThreadId === null && lastVisitedHostThreadId === canonicalId))
+    ) {
+      if (lastActiveSwarmThreadId !== canonicalId) {
+        lastActiveSwarmThreadId = canonicalId;
+        changed = true;
+      }
     }
   }
   if (changed) emit();
@@ -600,7 +607,10 @@ export function syncSidebarThreadTitles(
       changed = true;
     }
     const nextParent =
-      typeof t.parentThreadId === "string" && t.parentThreadId.length > 0 && t.originKind !== "fork"
+      typeof t.parentThreadId === "string" &&
+      t.parentThreadId.length > 0 &&
+      t.originKind !== "fork" &&
+      !isIndependentSwarmThread(t)
         ? t.parentThreadId
         : null;
     const prevParent = parentByThreadId.get(t.id) ?? null;
@@ -626,6 +636,10 @@ export function getThreadDisplayTitle(
 
 function findAncestorSwarmId(threadId: string): string | null {
   if (summariesMap.get(threadId)?.exists) return threadId;
+  const ownSnap = snapshotsMap.get(threadId);
+  if (ownSnap?.exists && (ownSnap.rootThreadId ?? threadId) === threadId) {
+    return threadId;
+  }
   let cursor: string | undefined = parentByThreadId.get(threadId);
   const visited = new Set<string>([threadId]);
   for (let hop = 0; hop < 8 && cursor; hop += 1) {

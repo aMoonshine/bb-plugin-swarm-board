@@ -236,3 +236,16 @@ export const swarmRpcContract = {
     }),
   },
 } as const satisfies PluginRpcContract;
+
+const SLASH_SWARM_START_RE = /^\/swarm(?:\s+(?!board\b|-board\b)|\s*$)/i;
+
+/** Returns true when a thread was launched as its own `/swarm` session (excluding `/swarm board`). */
+export function isIndependentSwarmThread(thread: {
+  title?: string | null;
+  titleFallback?: string | null;
+}): boolean {
+  const fallback = typeof thread.titleFallback === "string" ? thread.titleFallback.trim() : "";
+  if (fallback && SLASH_SWARM_START_RE.test(fallback)) return true;
+  const title = typeof thread.title === "string" ? thread.title.trim() : "";
+  return Boolean(title && SLASH_SWARM_START_RE.test(title));
+}

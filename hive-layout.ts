@@ -1876,10 +1876,36 @@ function resolveMessageTimeMs(msg: SwarmMessage): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function extractLeadingTokens(text: string): string[] {
+  const tokens: string[] = [];
+  let rest = text.trimStart();
+  while (rest.startsWith("@")) {
+    const m = LEADING_MENTION_STEP_RE.exec(rest);
+    if (!m?.[1]) break;
+    tokens.push(m[1]);
+    rest = rest.slice(m[0].length);
+    const sep = /^[\s,]+/.exec(rest);
+    if (!sep) break;
+    rest = rest.slice(sep[0].length);
+  }
+  return tokens;
+}
+
 function mentionsMemberOrGroup(text: string, memberName: string): boolean {
   if (swarmMentionPattern(memberName).test(text)) return true;
   const prefix = numberedGroupPrefix(memberName);
   return prefix !== null && swarmMentionPattern(prefix).test(text);
+}
+
+function mentionsSubthreadRecipient(text: string, memberName: string): boolean {
+  const leading = extractLeadingTokens(text);
+  if (leading.length === 0) return false;
+  const targetLower = memberName.toLowerCase();
+  const prefixLower = numberedGroupPrefix(memberName)?.toLowerCase() ?? null;
+  return leading.some((tok) => {
+    const lower = tok.toLowerCase();
+    return lower === targetLower || (prefixLower !== null && lower === prefixLower);
+  });
 }
 
 function classifyBeamIntent(
@@ -1981,7 +2007,12 @@ export function computeHiveLinks(
     for (const target of data.members) {
       if (activeBeamCount >= MAX_BEAM_LINKS && historicalBeamCount >= MAX_HISTORICAL_LINKS) break;
       if (target.name === msg.agent || !beePositions.has(target.name)) continue;
-      if (!mentionsMemberOrGroup(msg.text, target.name)) continue;
+      // BB subthread prose/reports never initiate arbitrary peer @mentions via body text; match leading addressees only.
+      const mentioned =
+        msg.channel === "subthread"
+          ? mentionsSubthreadRecipient(msg.text, target.name)
+          : mentionsMemberOrGroup(msg.text, target.name);
+      if (!mentioned) continue;
 
       const pairKey = undirectedPairKey(msg.agent, target.name);
       if (seenUndirectedPairs.has(pairKey)) continue;
@@ -2140,21 +2171,6 @@ export function buildBoardTickets(
   // Parse leading @mentions at the very start of the message (e.g. "@board-auditor ..." or "@a, @b ...").
   // Leading mentions identify the intended addressee(s) unambiguously even when a brief's body
   // references peer handoff agents or quotes `@all` inside instructions.
-  const extractLeadingTokens = (text: string): string[] => {
-    const tokens: string[] = [];
-    let rest = text.trimStart();
-    while (rest.startsWith("@")) {
-      const m = LEADING_MENTION_STEP_RE.exec(rest);
-      if (!m?.[1]) break;
-      tokens.push(m[1]);
-      rest = rest.slice(m[0].length);
-      const sep = /^[\s,]+/.exec(rest);
-      if (!sep) break;
-      rest = rest.slice(sep[0].length);
-    }
-    return tokens;
-  };
-
   const resolveSingleWorkerTarget = (text: string, author: string): string | null => {
     const authorLower = author.toLowerCase();
     const leading = extractLeadingTokens(text);
